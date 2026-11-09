@@ -83,9 +83,9 @@ function normalizeWorkspaceOrderByProject(
 ): Record<string, string[]> {
   const normalized: Record<string, string[]> = {};
   for (const [projectViewKey, order] of Object.entries(workspaceOrderByProject ?? {})) {
-    const scope = projectViewKey.trim();
-    if (!scope) continue;
-    normalized[scope] = normalizeKeys(order);
+    const scope = projectViewKey;
+    if (!scope.trim()) continue;
+    normalized[scope] = dedupeKeys(order);
   }
   return normalized;
 }
@@ -106,10 +106,7 @@ function normalizeLegacyWorkspaceKey(serverId: string, rawWorkspaceKey: string):
   return workspaceKey.startsWith(serverPrefix) ? workspaceKey : `${serverPrefix}${workspaceKey}`;
 }
 
-export function migrateSidebarOrderState(
-  persistedState: unknown,
-  version = 1,
-): {
+export function migrateSidebarOrderState(persistedState: unknown): {
   projectOrder: string[];
   pinnedWorkspaceOrder: string[];
   workspaceOrderByProject: Record<string, string[]>;
@@ -120,7 +117,7 @@ export function migrateSidebarOrderState(
   }
   const state: SidebarOrderPersistedState = result.data;
 
-  const projectOrder = normalizeKeys(state.projectOrder ?? []);
+  const projectOrder = dedupeKeys(state.projectOrder ?? []);
   const seenProjects = new Set(projectOrder);
   for (const keys of Object.values(state.projectOrderByServerId ?? {})) {
     for (const key of normalizeKeys(keys)) {
@@ -130,31 +127,25 @@ export function migrateSidebarOrderState(
     }
   }
 
-  const workspaceOrderByProject: Record<string, string[]> = {};
-  if (version >= 2) {
-    Object.assign(
-      workspaceOrderByProject,
-      normalizeWorkspaceOrderByProject(state.workspaceOrderByProject),
-    );
-    for (const [scopeKey, order] of Object.entries(state.workspaceOrderByServerAndProject ?? {})) {
-      const scope = extractWorkspaceOrderScope(scopeKey);
-      if (!scope) continue;
-      const existing = workspaceOrderByProject[scope.projectViewKey] ?? [];
-      const merged = [...existing];
-      const seen = new Set(merged);
-      for (const key of order) {
-        const workspaceKey = normalizeLegacyWorkspaceKey(scope.serverId, key);
-        if (!workspaceKey || seen.has(workspaceKey)) continue;
-        seen.add(workspaceKey);
-        merged.push(workspaceKey);
-      }
-      workspaceOrderByProject[scope.projectViewKey] = merged;
+  const workspaceOrderByProject = normalizeWorkspaceOrderByProject(state.workspaceOrderByProject);
+  for (const [scopeKey, order] of Object.entries(state.workspaceOrderByServerAndProject ?? {})) {
+    const scope = extractWorkspaceOrderScope(scopeKey);
+    if (!scope) continue;
+    const existing = workspaceOrderByProject[scope.projectViewKey] ?? [];
+    const merged = [...existing];
+    const seen = new Set(merged);
+    for (const key of order) {
+      const workspaceKey = normalizeLegacyWorkspaceKey(scope.serverId, key);
+      if (!workspaceKey || seen.has(workspaceKey)) continue;
+      seen.add(workspaceKey);
+      merged.push(workspaceKey);
     }
+    workspaceOrderByProject[scope.projectViewKey] = merged;
   }
 
   return {
     projectOrder,
-    pinnedWorkspaceOrder: normalizeKeys(state.pinnedWorkspaceOrder ?? []),
+    pinnedWorkspaceOrder: dedupeKeys(state.pinnedWorkspaceOrder ?? []),
     workspaceOrderByProject,
   };
 }
@@ -195,7 +186,7 @@ export const useSidebarOrderStore = create<SidebarOrderStoreState>()(
         pinnedWorkspaceOrder: state.pinnedWorkspaceOrder,
         workspaceOrderByProject: state.workspaceOrderByProject,
       }),
-      version: 2,
+      version: 3,
       migrate: migrateSidebarOrderState,
     },
   ),

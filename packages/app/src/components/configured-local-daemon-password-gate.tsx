@@ -1,4 +1,4 @@
-import { AddHostModal } from "@/components/add-host-modal";
+import { AddHostModal } from "@/hosts/add-host/internal/add-host-modal";
 import {
   getConfiguredLocalDaemonEndpoint,
   hasConfiguredLocalDaemonPassword,

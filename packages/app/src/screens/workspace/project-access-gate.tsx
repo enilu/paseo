@@ -4,7 +4,7 @@ import { LockKeyhole } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
 import { ScreenHeader } from "@/components/headers/screen-header";
-import { SidebarMenuToggle } from "@/components/headers/menu-header";
+import { SidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { EditingTextInput } from "@/components/ui/text-input";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useProjectAccessStore } from "@/stores/project-access-store";

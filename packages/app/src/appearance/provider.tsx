@@ -8,7 +8,12 @@ import {
   useState,
 } from "react";
 import { UnistylesRuntime } from "react-native-unistyles";
-import { DEFAULT_THEME_PREFERENCE, useAppSettings, type AppSettings } from "@/hooks/use-settings";
+import {
+  DEFAULT_THEME_PREFERENCE,
+  resolveContentMaxWidth,
+  useAppSettings,
+  type AppSettings,
+} from "@/hooks/use-settings";
 import {
   rememberPluginThemeHost,
   usePluginThemeCatalog,
@@ -19,6 +24,7 @@ import { applyAppearance } from "./apply";
 import { CustomBackgroundProvider } from "@/custom-background/context";
 import { syncCustomBackgroundGarbageCollectionRetention } from "@/custom-background/service";
 import { useCustomBackgroundUrl } from "@/custom-background/use-custom-background-url";
+import { AppearanceSystemBars } from "./system-bars";
 
 interface ContributedThemes {
   options: PluginThemeOption[];
@@ -73,6 +79,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
       uiBaseFontSize: settings.uiBaseFontSize,
       contentFontSize: settings.contentFontSize,
       codeFontSize: settings.codeFontSize,
+      contentMaxWidth: resolveContentMaxWidth({ contentMaxWidth: settings.contentMaxWidth }),
       syntaxTheme: settings.syntaxTheme,
       customBackgroundEnabled: customBackgroundUrl !== null,
       backgroundOpacity: settings.backgroundOpacity,
@@ -87,6 +94,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     settings.uiBaseFontSize,
     settings.contentFontSize,
     settings.codeFontSize,
+    settings.contentMaxWidth,
     settings.syntaxTheme,
     settings.customBackground,
     customBackgroundUrl,
@@ -112,6 +120,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
   return (
     <ContributedThemesContext.Provider value={value}>
       <CustomBackgroundProvider attachment={settings.customBackground} url={customBackgroundUrl}>
+        <AppearanceSystemBars />
         {children}
       </CustomBackgroundProvider>
     </ContributedThemesContext.Provider>

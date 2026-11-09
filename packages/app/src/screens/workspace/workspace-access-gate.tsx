@@ -6,7 +6,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
 import { EditingTextInput } from "@/components/ui/text-input";
 import { ScreenHeader } from "@/components/headers/screen-header";
-import { SidebarMenuToggle } from "@/components/headers/menu-header";
+import { SidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useWorkspaceAccessStore } from "@/stores/workspace-access-store";
 

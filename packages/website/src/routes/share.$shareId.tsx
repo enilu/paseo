@@ -46,8 +46,8 @@ function describeToolCall(item: Extract<AgentTimelineItem, { type: "tool_call" }
   if (detail.type === "fetch") return detail.url;
   if (detail.type === "plan") return detail.text;
   if (detail.type === "plain_text") return detail.text ?? "";
-  if (detail.type === "sub_agent") return detail.description ?? detail.log;
-  if (detail.type === "worktree_setup") return detail.log;
+  if (detail.type === "sub_agent") return detail.description ?? detail.log ?? "";
+  if (detail.type === "worktree_setup") return detail.log ?? "";
   return "";
 }
 

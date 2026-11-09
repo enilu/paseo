@@ -6,6 +6,7 @@ import type { VisitorPlatform } from "~/platform";
 import { getVisitorPlatform } from "~/platform";
 import { getLatestRelease } from "~/release";
 import { getStarCount } from "~/stars";
+import { useLocale } from "~/i18n";
 
 interface StarsContext {
   stars: string;
@@ -94,8 +95,9 @@ function RootDocument({ children }: Readonly<{ children: ReactNode }>) {
   const isSharedSession = useLocation({
     select: (location) => location.pathname.startsWith("/share/"),
   });
+  const locale = useLocale();
   return (
-    <html lang="en">
+    <html lang={locale}>
       <head>
         <HeadContent />
         {isSharedSession ? null : (

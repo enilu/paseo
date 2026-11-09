@@ -6,54 +6,28 @@ import {
 import { migrateSidebarOrderState, useSidebarOrderStore } from "./sidebar-order-store";
 
 describe("migrateSidebarOrderState", () => {
-  it("drops saved project workspace order from older persisted versions", () => {
-    const migrated = migrateSidebarOrderState(
-      {
-        projectOrder: ["project-a"],
-        workspaceOrderByProject: {
-          "project-a": ["host-b:main", "host-a:feature"],
-        },
-        workspaceOrderByServerAndProject: {
-          "host-a::project-a": ["main"],
-        },
-      },
-      1,
-    );
-
-    expect(migrated).toEqual({
-      projectOrder: ["project-a"],
-      pinnedWorkspaceOrder: [],
-      workspaceOrderByProject: {},
-    });
-  });
-
-  it("prefixes legacy per-server workspace order with the source server id for current storage", () => {
-    const migrated = migrateSidebarOrderState(
-      {
-        projectOrderByServerId: {
-          "host-a": ["project-a"],
-          "host-b": ["project-a"],
-        },
-        workspaceOrderByServerAndProject: {
-          "host-a::project-a": ["main", "feature"],
-          "host-b::project-a": ["main"],
-        },
-      },
-      2,
-    );
-
-    expect(migrated).toEqual({
-      projectOrder: ["project-a"],
-      pinnedWorkspaceOrder: [],
-      workspaceOrderByProject: {
-        "project-a": ["host-a:main", "host-a:feature", "host-b:main"],
-      },
-    });
-  });
-
-  it("normalizes pinned workspace order", () => {
+  it("preserves legacy workspace ordering across hosts", () => {
     const migrated = migrateSidebarOrderState({
-      pinnedWorkspaceOrder: [" host-a:one ", "host-a:one", "", "host-b:two"],
+      projectOrderByServerId: {
+        "host-a": ["project-a"],
+        "host-b": ["project-a"],
+      },
+      workspaceOrderByServerAndProject: {
+        "host-a::project-a": ["main", "feature"],
+        "host-b::project-a": ["main"],
+      },
+    });
+
+    expect(migrated).toEqual({
+      projectOrder: ["project-a"],
+      pinnedWorkspaceOrder: [],
+      workspaceOrderByProject: { "project-a": ["host-a:main", "host-a:feature", "host-b:main"] },
+    });
+  });
+
+  it("deduplicates pinned workspace order without rewriting identities", () => {
+    const migrated = migrateSidebarOrderState({
+      pinnedWorkspaceOrder: ["host-a:one", "host-a:one", "", "host-b:two"],
     });
 
     expect(migrated.pinnedWorkspaceOrder).toEqual(["host-a:one", "host-b:two"]);
@@ -70,7 +44,6 @@ describe("sidebar order keys that end in whitespace", () => {
     useSidebarOrderStore.setState({
       projectOrder: [],
       pinnedWorkspaceOrder: [],
-      workspaceOrderByProject: {},
     });
   });
 
@@ -78,17 +51,6 @@ describe("sidebar order keys that end in whitespace", () => {
     useSidebarOrderStore.getState().setProjectOrder([PROJECT_KEY]);
 
     expect(useSidebarOrderStore.getState().projectOrder).toEqual([PROJECT_KEY]);
-  });
-
-  it("scopes a workspace order under the project key the sidebar indexes by", () => {
-    useSidebarOrderStore.getState().setWorkspaceOrder(PROJECT_KEY, ["srv-1:main"]);
-
-    // use-sidebar-workspaces-list reads workspaceOrderByProject by view key
-    // directly, so the scope has to be stored under that same key.
-    expect(useSidebarOrderStore.getState().workspaceOrderByProject[PROJECT_KEY]).toEqual([
-      "srv-1:main",
-    ]);
-    expect(useSidebarOrderStore.getState().getWorkspaceOrder(PROJECT_KEY)).toEqual(["srv-1:main"]);
   });
 
   it("settles the sidebar order reconcile instead of rewriting it forever", () => {
@@ -106,7 +68,6 @@ describe("sidebar order keys that end in whitespace", () => {
       computeSidebarOrderUpdates({
         projects,
         persistedProjectOrder: useSidebarOrderStore.getState().projectOrder,
-        getWorkspaceOrder: (key) => useSidebarOrderStore.getState().getWorkspaceOrder(key),
       });
 
     // First pass adds the newly visible project.
@@ -119,11 +80,67 @@ describe("sidebar order keys that end in whitespace", () => {
     expect(runPass().projectOrder).toBeNull();
   });
 
-  it("still trims keys when migrating persisted state", () => {
+  it("still trims legacy keys when migrating per-host persisted state", () => {
     const migrated = migrateSidebarOrderState({
-      projectOrder: [" host-a:one ", "host-a:one"],
+      projectOrderByServerId: { host: [" host-a:one ", "host-a:one"] },
     });
 
     expect(migrated.projectOrder).toEqual(["host-a:one"]);
   });
+});
+
+it("preserves project, pinned and ordinary workspace order", () => {
+  expect(
+    migrateSidebarOrderState({
+      projectOrder: ["b", "a"],
+      pinnedWorkspaceOrder: ["h:y", "h:x"],
+      workspaceOrderByProject: { a: ["h:old", "h:new"] },
+    }),
+  ).toEqual({
+    projectOrder: ["b", "a"],
+    pinnedWorkspaceOrder: ["h:y", "h:x"],
+    workspaceOrderByProject: { a: ["h:old", "h:new"] },
+  });
+});
+
+it("preserves whitespace in current project and pin identities during upgrade", () => {
+  expect(
+    migrateSidebarOrderState({
+      projectOrder: ["project "],
+      pinnedWorkspaceOrder: ["host:workspace "],
+      workspaceOrderByProject: {},
+    }),
+  ).toEqual({
+    projectOrder: ["project "],
+    pinnedWorkspaceOrder: ["host:workspace "],
+    workspaceOrderByProject: {},
+  });
+});
+
+it("retains a pre-beta manual order when upgrading", () => {
+  expect(
+    migrateSidebarOrderState({
+      projectOrder: ["project"],
+      pinnedWorkspaceOrder: [],
+      workspaceOrderByProject: { project: ["host:b", "host:a"] },
+    }),
+  ).toEqual({
+    projectOrder: ["project"],
+    pinnedWorkspaceOrder: [],
+    workspaceOrderByProject: { project: ["host:b", "host:a"] },
+  });
+});
+
+it("starts with an empty manual order for beta users whose order was discarded", () => {
+  expect(migrateSidebarOrderState({ projectOrder: ["p"], pinnedWorkspaceOrder: ["h:a"] })).toEqual({
+    projectOrder: ["p"],
+    pinnedWorkspaceOrder: ["h:a"],
+    workspaceOrderByProject: {},
+  });
+});
+it("preserves spaces in saved workspace scopes and identities", () => {
+  expect(
+    migrateSidebarOrderState({ workspaceOrderByProject: { "project ": ["host:b ", "host:a "] } })
+      .workspaceOrderByProject,
+  ).toEqual({ "project ": ["host:b ", "host:a "] });
 });
