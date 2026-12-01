@@ -1,7 +1,8 @@
 import { useCallback, useState } from "react";
-import { Modal, Pressable, Text, View } from "react-native";
+import { Modal, Text, View } from "react-native";
 import { LockKeyhole } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { Button } from "@/components/ui/button";
 import { EditingTextInput } from "@/components/ui/text-input";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
@@ -58,7 +59,7 @@ export function ProjectAccessDialog({
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       <View style={styles.overlay} testID="project-access-dialog">
-        <Pressable style={styles.backdrop} onPress={onClose} />
+        <PressHighlight style={styles.backdrop} onPress={onClose} />
         <View style={styles.panel}>
           <ThemedLock size={28} />
           <Text style={styles.title}>{projectName}</Text>

@@ -25,8 +25,11 @@ export function addLsOptions(cmd: Command): Command {
     .option("--thinking <id>", "Filter by thinking option ID");
 }
 
-/** Agent list item for display */
-export interface AgentListItem {
+/** Agent list item for structured output and table display. */
+export interface AgentListItem extends Pick<
+  AgentSnapshotPayload,
+  "createdAt" | "updatedAt" | "lastUserMessageAt" | "archivedAt" | "backgroundWork"
+> {
   id: string;
   shortId: string;
   name: string;
@@ -36,6 +39,8 @@ export interface AgentListItem {
   cwd: string;
   created: string;
   background: boolean;
+  labels: Record<string, string>;
+  workspaceId: string | null;
 }
 
 /** Helper to get relative time string */
@@ -111,7 +116,14 @@ function toListItem(agent: AgentSnapshotPayload): AgentListItem {
     status: agent.status,
     cwd: shortenPath(agent.cwd),
     created: relativeTime(agent.createdAt),
+    createdAt: agent.createdAt,
+    updatedAt: agent.updatedAt,
+    lastUserMessageAt: agent.lastUserMessageAt,
+    archivedAt: agent.archivedAt,
+    backgroundWork: agent.backgroundWork,
     background: agent.background === true,
+    labels: agent.labels,
+    workspaceId: agent.workspaceId ?? null,
   };
 }
 

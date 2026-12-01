@@ -115,12 +115,6 @@ export function asWorkspaceGitService(stub: {
   return createStub<SessionOptions["workspaceGitService"]>(stub);
 }
 
-export function asServiceProxy(stub: {
-  [K in keyof NonNullable<SessionOptions["serviceProxy"]>]?: unknown;
-}): NonNullable<SessionOptions["serviceProxy"]> {
-  return createStub<NonNullable<SessionOptions["serviceProxy"]>>(stub);
-}
-
 export function asWorkspaceScriptRuntimeStore(stub: {
   [K in keyof NonNullable<SessionOptions["scriptRuntimeStore"]>]?: unknown;
 }): NonNullable<SessionOptions["scriptRuntimeStore"]> {
@@ -306,7 +300,7 @@ export function createProviderSnapshotManagerStub(): {
 
 export function createMessageReceiptsStub(): SessionOptions["messageReceipts"] {
   return {
-    send: (input) => input.send(),
+    send: (input) => input.send(async () => {}),
   };
 }
 

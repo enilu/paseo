@@ -37,7 +37,7 @@ export class SessionAuthorization {
     this.permissions = new Set(permissions);
   }
 
-  allowsInbound(message: SessionInboundMessage): boolean {
+  allowsInbound(message: SessionInboundMessage | Pick<SessionInboundMessage, "type">): boolean {
     if (this.agentShareScope) {
       return (
         !isExpired(this.agentShareScope) && allowsAgentShareInbound(this.agentShareScope, message)
@@ -84,10 +84,14 @@ function isExpired(scope: AgentShareScope): boolean {
   return Date.now() >= Date.parse(scope.expiresAt);
 }
 
-function allowsAgentShareInbound(scope: AgentShareScope, message: SessionInboundMessage): boolean {
+function allowsAgentShareInbound(
+  scope: AgentShareScope,
+  message: SessionInboundMessage | Pick<SessionInboundMessage, "type">,
+): boolean {
   return (
     (message.type === "fetch_agent_timeline_request" ||
       message.type === "send_agent_message_request") &&
+    "agentId" in message &&
     message.agentId === scope.agentId
   );
 }

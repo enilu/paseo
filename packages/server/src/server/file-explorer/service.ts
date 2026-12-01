@@ -421,7 +421,11 @@ export async function getExplorerFileVersion({
 }: ReadFileParams): Promise<ExplorerFileVersion> {
   const cwd = expandUserPath(root);
   try {
-    const filePath = await resolveScopedPath({ root, relativePath, allowLinkedTargetOutsideWorkspace: true });
+    const filePath = await resolveScopedPath({
+      root,
+      relativePath,
+      allowLinkedTargetOutsideWorkspace: true,
+    });
     const handle = await openFileForRead(filePath.resolvedPath);
     try {
       const stats = await handle.stat({ bigint: true });

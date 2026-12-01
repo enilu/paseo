@@ -25,6 +25,9 @@ function createStore(deletedKeys: string[]): AttachmentStore {
     async save(input) {
       return createAttachment(`C:/cache/${input.id}.png`);
     },
+    async readBytes() {
+      return new Uint8Array();
+    },
     async encodeBase64() {
       return "";
     },

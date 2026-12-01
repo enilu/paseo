@@ -23,6 +23,9 @@ function createStore(overrides: Partial<AttachmentStore> = {}): AttachmentStore 
     async save() {
       return createAttachment(1);
     },
+    async readBytes() {
+      return new Uint8Array();
+    },
     async encodeBase64() {
       return "";
     },
@@ -83,10 +86,10 @@ describe("useAttachmentPreviewUrl", () => {
       ({ attachment }) => useAttachmentPreviewUrl(attachment),
       { initialProps: { attachment: createAttachment(1) } },
     );
-    await waitFor(() => expect(result.current).toBe("blob:1"));
+    await waitFor(() => expect(result.current).toEqual({ status: "ready", url: "blob:1" }));
 
     rerender({ attachment: createAttachment(2) });
-    await waitFor(() => expect(result.current).toBe("blob:2"));
+    await waitFor(() => expect(result.current).toEqual({ status: "ready", url: "blob:2" }));
 
     expect(resolvePreviewUrl).toHaveBeenCalledTimes(2);
     expect(releasePreviewUrl).toHaveBeenCalledWith({

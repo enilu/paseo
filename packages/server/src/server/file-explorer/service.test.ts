@@ -23,7 +23,6 @@ import {
   getDownloadableFileInfo,
   getExplorerFileVersion,
   listDirectoryEntries,
-  getDownloadableFileInfo,
   readExplorerFileBytes,
   readExplorerFile,
   renameExplorerEntry,
