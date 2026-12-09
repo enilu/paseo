@@ -29,7 +29,7 @@ import {
   shouldSubmitEmptyOnDismiss,
   type QuestionFormQuestion,
   type QuestionOption,
-} from "./question-form-card-core";
+} from "@getpaseo/protocol/question-form";
 
 interface QuestionFormCardProps {
   permission: PendingPermission;

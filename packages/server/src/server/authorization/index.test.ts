@@ -132,7 +132,7 @@ describe("SessionAuthorization", () => {
     expect(authorization.allowsOutbound(outboundMessage("rpc_error"))).toBe(true);
   });
 
-  test("agent share authority is bound to one agent and two operations", () => {
+  test("agent share authority is bound to one agent and scoped conversation operations", () => {
     const authorization = new SessionAuthorization([], {
       agentId: "agent-1",
       expiresAt: "2999-01-01T00:00:00.000Z",
@@ -164,6 +164,34 @@ describe("SessionAuthorization", () => {
     expect(authorization.allowsInbound(inboundMessage("fetch_agents_request"))).toBe(false);
     expect(authorization.allowsInbound(inboundMessage("terminal_input"))).toBe(false);
     expect(
+      authorization.allowsInbound({
+        type: "agent_permission_response",
+        agentId: "agent-1",
+        requestId: "question-1",
+        response: { behavior: "allow", updatedInput: { questionAnswers: [] } },
+      }),
+    ).toBe(true);
+    expect(
+      authorization.allowsInbound({
+        type: "agent_permission_response",
+        agentId: "agent-2",
+        requestId: "question-1",
+        response: { behavior: "allow" },
+      }),
+    ).toBe(false);
+    expect(
+      authorization.allowsOutbound({
+        type: "agent_permission_resolved",
+        payload: { agentId: "agent-1", requestId: "question-1", resolution: { behavior: "allow" } },
+      }),
+    ).toBe(true);
+    expect(
+      authorization.allowsOutbound({
+        type: "agent_permission_resolved",
+        payload: { agentId: "agent-2", requestId: "question-1", resolution: { behavior: "allow" } },
+      }),
+    ).toBe(false);
+    expect(
       authorization.allowsOutbound({
         type: "send_agent_message_response",
         payload: { requestId: "message", agentId: "agent-1", accepted: true, error: null },
@@ -193,6 +221,14 @@ describe("SessionAuthorization", () => {
       }),
     ).toBe(false);
     expect(authorization.allowsOutbound(outboundMessage("rpc_error"))).toBe(true);
+    expect(
+      authorization.allowsInbound({
+        type: "agent_permission_response",
+        agentId: "agent-1",
+        requestId: "question-1",
+        response: { behavior: "allow" },
+      }),
+    ).toBe(false);
   });
 
   test("legacy Hub authority is translated at one compatibility boundary", () => {

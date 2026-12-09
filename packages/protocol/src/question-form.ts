@@ -18,6 +18,11 @@ export interface QuestionFormQuestion {
 export type QuestionSelections = Record<number, ReadonlySet<number>>;
 export type QuestionOtherTexts = Record<number, string>;
 
+export interface QuestionFormAnswer {
+  selectedOptions: number[];
+  text: string;
+}
+
 function readOptionalString(record: Record<string, unknown>, key: string): string | undefined {
   const value = record[key];
   return typeof value === "string" ? value : undefined;

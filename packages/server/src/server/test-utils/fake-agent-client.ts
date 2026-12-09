@@ -74,6 +74,8 @@ interface Deferred<T> {
 }
 
 interface FakeAgentSessionOptions {
+  permissionRequest?: TestAgentClientOptions["permissionRequest"];
+  onPermissionResponse?: TestAgentClientOptions["onPermissionResponse"];
   providerName: string;
   config: AgentSessionConfig;
   supportsMcpServers?: boolean;
@@ -91,6 +93,8 @@ interface FakeAgentSessionOptions {
 export interface TestAgentClientOptions {
   beforeCreateSession?: (config: AgentSessionConfig) => Promise<void>;
   beforeResumeSession?: (handle: AgentPersistenceHandle) => Promise<void>;
+  permissionRequest?: Pick<AgentPermissionRequest, "kind" | "input" | "name">;
+  onPermissionResponse?: (response: AgentPermissionResponse) => void;
   closeSession?: () => Promise<void>;
   onStartTurn?: (prompt: AgentPromptInput, config: AgentSessionConfig) => void;
   beforeTurnComplete?: (prompt: AgentPromptInput) => Promise<void>;
@@ -376,6 +380,8 @@ class FakeAgentSession implements AgentSession {
   private readonly onStartTurn: TestAgentClientOptions["onStartTurn"];
   private readonly beforeTurnComplete: ((prompt: AgentPromptInput) => Promise<void>) | undefined;
   private readonly historyEvents: readonly AgentStreamEvent[] | undefined;
+  private readonly permissionRequest: TestAgentClientOptions["permissionRequest"];
+  private readonly onPermissionResponse: TestAgentClientOptions["onPermissionResponse"];
 
   constructor(options: FakeAgentSessionOptions) {
     this.capabilities = {
@@ -393,6 +399,8 @@ class FakeAgentSession implements AgentSession {
     this.onStartTurn = options.onStartTurn;
     this.beforeTurnComplete = options.beforeTurnComplete;
     this.historyEvents = options.historyEvents;
+    this.permissionRequest = options.permissionRequest;
+    this.onPermissionResponse = options.onPermissionResponse;
     this.historyPath = path.join(
       tmpdir(),
       "paseo-fake-provider-history",
@@ -645,11 +653,11 @@ class FakeAgentSession implements AgentSession {
     const request: AgentPermissionRequest = {
       id: randomUUID(),
       provider: this.providerName,
-      name: tool.name,
-      kind: "tool",
+      name: this.permissionRequest?.name ?? tool.name,
+      kind: this.permissionRequest?.kind ?? "tool",
       title: "Permission required",
       description: "Test permission request",
-      input: tool.input ?? {},
+      input: this.permissionRequest?.input ?? tool.input ?? {},
     };
     this.pendingPermissions = [request];
     this.permissionGate = createDeferred<AgentPermissionResponse>();
@@ -958,6 +966,7 @@ class FakeAgentSession implements AgentSession {
     if (!this.permissionGate) {
       return;
     }
+    this.onPermissionResponse?.(response);
     this.permissionGate.resolve(response);
     this.permissionGate = null;
   }
@@ -1318,6 +1327,8 @@ class FakeAgentClient implements AgentClient {
       onInterrupt: this.options.onInterrupt,
       beforeSetMode: this.options.beforeSetMode,
       historyEvents: this.options.historyEvents,
+      permissionRequest: this.options.permissionRequest,
+      onPermissionResponse: this.options.onPermissionResponse,
     });
   }
 
@@ -1349,6 +1360,8 @@ class FakeAgentClient implements AgentClient {
       onInterrupt: this.options.onInterrupt,
       beforeSetMode: this.options.beforeSetMode,
       historyEvents: this.options.historyEvents,
+      permissionRequest: this.options.permissionRequest,
+      onPermissionResponse: this.options.onPermissionResponse,
     });
   }
 

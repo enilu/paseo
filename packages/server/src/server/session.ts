@@ -196,6 +196,7 @@ import {
 import type { StoredAgentRecord } from "./agent/agent-storage.js";
 import type { AgentStorage } from "./agent/agent-storage.js";
 import type { AgentShareAccessStore } from "./agent-share-access.js";
+import { prepareSharedQuestionResponse } from "./agent-share-questions.js";
 import { generateLocalPairingOffer } from "./pairing-offer.js";
 import {
   ImportSessionsRequestError,
@@ -6137,6 +6138,12 @@ export class Session {
     response: AgentPermissionResponse,
   ): Promise<void> {
     try {
+      if (this.authorization.isAgentShareSession()) {
+        const request = this.agentManager
+          .getPendingPermissions(agentId)
+          .find((pending) => pending.id === requestId);
+        response = prepareSharedQuestionResponse(request, response);
+      }
       await respondToAgentPermission({
         agentManager: this.agentManager,
         agentId,

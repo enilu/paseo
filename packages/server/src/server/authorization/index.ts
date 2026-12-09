@@ -90,7 +90,8 @@ function allowsAgentShareInbound(
 ): boolean {
   return (
     (message.type === "fetch_agent_timeline_request" ||
-      message.type === "send_agent_message_request") &&
+      message.type === "send_agent_message_request" ||
+      message.type === "agent_permission_response") &&
     "agentId" in message &&
     message.agentId === scope.agentId
   );
@@ -103,7 +104,8 @@ function allowsAgentShareOutbound(
   if (message.type === "rpc_error") return true;
   if (
     message.type === "fetch_agent_timeline_response" ||
-    message.type === "send_agent_message_response"
+    message.type === "send_agent_message_response" ||
+    message.type === "agent_permission_resolved"
   ) {
     return message.payload.agentId === scope.agentId;
   }

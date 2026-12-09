@@ -6,6 +6,7 @@ import {
   type SessionInboundMessage,
 } from "@getpaseo/protocol/messages";
 import { createClientChannel, type EncryptedChannel, type Transport } from "@getpaseo/relay/e2ee";
+import type { QuestionFormAnswer } from "@getpaseo/protocol/question-form";
 
 export type CollaborativeShareConnectionState = "connecting" | "online" | "offline" | "error";
 
@@ -13,15 +14,26 @@ export interface CollaborativeAgentShareHandlers {
   onConnectionState(state: CollaborativeShareConnectionState): void;
   onTimeline(entries: AgentShareSnapshot["entries"], agent: AgentSnapshotPayload | null): void;
   onError(message: string): void;
+  onQuestionSupport?(supported: boolean): void;
 }
 
 export interface CollaborativeAgentShareConnection {
   sendMessage(text: string): Promise<void>;
+  answerQuestion(requestId: string, answers: QuestionFormAnswer[]): Promise<void>;
   close(): void;
 }
 
 const POLL_INTERVAL_MS = 1500;
 const REQUEST_TIMEOUT_MS = 60_000;
+
+function supportsSharedQuestions(features: unknown): boolean {
+  return (
+    typeof features === "object" &&
+    features !== null &&
+    "agentShareQuestions" in features &&
+    features.agentShareQuestions === true
+  );
+}
 
 export function connectCollaborativeAgentShare(
   collaboration: NonNullable<AgentShareSnapshot["collaboration"]>,
@@ -38,12 +50,42 @@ export function connectCollaborativeAgentShare(
   let channel: EncryptedChannel | null = null;
   let closed = false;
   let authenticated = false;
+  let questionSupport = false;
   let pollTimer: ReturnType<typeof setInterval> | null = null;
   let fetchPending = false;
   const messageRequests = new Map<
     string,
     { resolve: () => void; reject: (error: Error) => void; timeout: ReturnType<typeof setTimeout> }
   >();
+  const questionRequests = new Map<
+    string,
+    {
+      resolve: () => void;
+      reject: (error: Error) => void;
+      timeout: ReturnType<typeof setTimeout>;
+    }
+  >();
+
+  const rejectPending = (reason: string) => {
+    for (const requests of [messageRequests, questionRequests]) {
+      for (const pending of requests.values()) {
+        clearTimeout(pending.timeout);
+        pending.reject(new Error(reason));
+      }
+      requests.clear();
+    }
+  };
+
+  const questionResolved = (agentId: string, requestId: string) => {
+    if (agentId !== collaboration.agentId) return;
+    const pending = questionRequests.get(requestId);
+    if (pending) {
+      clearTimeout(pending.timeout);
+      questionRequests.delete(requestId);
+      pending.resolve();
+    }
+    void refresh();
+  };
 
   const reportError = (error: unknown) => {
     const message = error instanceof Error ? error.message : String(error);
@@ -84,6 +126,8 @@ export function connectCollaborativeAgentShare(
       if (message.type !== "session") return;
       if (message.message.type === "status" && message.message.payload.status === "server_info") {
         authenticated = true;
+        questionSupport = supportsSharedQuestions(message.message.payload.features);
+        handlers.onQuestionSupport?.(questionSupport);
         handlers.onConnectionState("online");
         void refresh();
         pollTimer ??= setInterval(() => void refresh(), POLL_INTERVAL_MS);
@@ -112,14 +156,21 @@ export function connectCollaborativeAgentShare(
         return;
       }
       if (message.message.type === "rpc_error") {
-        const pending = messageRequests.get(message.message.payload.requestId);
+        const requestId = message.message.payload.requestId;
+        const pending = messageRequests.get(requestId) ?? questionRequests.get(requestId);
         if (pending) {
           clearTimeout(pending.timeout);
-          messageRequests.delete(message.message.payload.requestId);
+          messageRequests.delete(requestId);
+          questionRequests.delete(requestId);
           pending.reject(new Error(message.message.payload.error));
+          void refresh();
         } else {
           throw new Error(message.message.payload.error);
         }
+      }
+      if (message.message.type === "agent_permission_resolved") {
+        const { agentId, requestId } = message.message.payload;
+        questionResolved(agentId, requestId);
       }
     } catch (error) {
       reportError(error);
@@ -140,6 +191,11 @@ export function connectCollaborativeAgentShare(
     });
   });
   socket.addEventListener("close", (event) => {
+    authenticated = false;
+    if (pollTimer) clearInterval(pollTimer);
+    rejectPending(
+      "The shared session disconnected. Reconnect to check whether your answer was received.",
+    );
     transport.onclose?.(event.code, event.reason);
     if (!closed) handlers.onConnectionState("offline");
   });
@@ -179,6 +235,39 @@ export function connectCollaborativeAgentShare(
   handlers.onConnectionState("connecting");
 
   return {
+    answerQuestion: async (requestId, answers) => {
+      if (!questionSupport)
+        throw new Error("Update the owner's Paseo host to answer questions through this link.");
+      if (!authenticated || closed) throw new Error("The shared session is offline");
+      if (Date.now() >= Date.parse(collaboration.expiresAt))
+        throw new Error("Collaboration has expired");
+      if (questionRequests.has(requestId))
+        throw new Error("This answer is already being submitted");
+      const result = new Promise<void>((resolve, reject) => {
+        const timeout = setTimeout(() => {
+          questionRequests.delete(requestId);
+          reject(new Error("Answer submission timed out. Refresh the session before retrying."));
+          void refresh();
+        }, REQUEST_TIMEOUT_MS);
+        questionRequests.set(requestId, { resolve, reject, timeout });
+      });
+      try {
+        await sendSessionMessage({
+          type: "agent_permission_response",
+          agentId: collaboration.agentId,
+          requestId,
+          response: { behavior: "allow", updatedInput: { questionAnswers: answers } },
+        });
+      } catch (error) {
+        const pending = questionRequests.get(requestId);
+        if (pending) {
+          clearTimeout(pending.timeout);
+          questionRequests.delete(requestId);
+          pending.reject(error instanceof Error ? error : new Error(String(error)));
+        }
+      }
+      return result;
+    },
     sendMessage: async (text) => {
       const trimmed = text.trim();
       if (!trimmed) throw new Error("Enter a message first");
@@ -215,11 +304,7 @@ export function connectCollaborativeAgentShare(
       closed = true;
       authenticated = false;
       if (pollTimer) clearInterval(pollTimer);
-      for (const pending of messageRequests.values()) {
-        clearTimeout(pending.timeout);
-        pending.reject(new Error("Shared session closed"));
-      }
-      messageRequests.clear();
+      rejectPending("Shared session closed");
       channel?.close(1000, "Share page closed");
       if (!channel && socket.readyState < WebSocket.CLOSING) socket.close();
     },

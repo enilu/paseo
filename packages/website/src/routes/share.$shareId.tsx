@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } fr
 import { createFileRoute } from "@tanstack/react-router";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { SharedSessionQuestions } from "../shared-session-questions-view";
 import {
   EncryptedAgentShareSchema,
   openAgentShare,
@@ -116,11 +117,14 @@ function getShareStatusText(input: {
 function getComposerNote(input: {
   agentLoaded: boolean;
   waitingForOwner: boolean;
+  permissions: AgentSnapshotPayload["pendingPermissions"] | undefined;
   agentBusy: boolean;
   connectionState: CollaborativeShareConnectionState;
 }): string | null {
   if (input.connectionState === "online" && !input.agentLoaded) return "Loading session…";
-  if (input.waitingForOwner) return "Waiting for the owner to answer a permission request.";
+  if (input.permissions?.some((request) => request.kind !== "question"))
+    return "Waiting for the owner to approve execution on the host.";
+  if (input.waitingForOwner) return "Answer the AI's questions above to continue.";
   if (input.agentBusy) return "The agent is working. You can continue when it finishes.";
   if (input.connectionState !== "online") {
     return "The owner’s Paseo host must be online to continue this session.";
@@ -137,11 +141,13 @@ function SharedSession({ snapshot }: { snapshot: AgentShareSnapshot }) {
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [connection, setConnection] = useState<CollaborativeAgentShareConnection | null>(null);
+  const [questionSupport, setQuestionSupport] = useState(false);
 
   useEffect(() => {
     if (!snapshot.collaboration) return;
     const liveConnection = connectCollaborativeAgentShare(snapshot.collaboration, {
       onConnectionState: setConnectionState,
+      onQuestionSupport: setQuestionSupport,
       onTimeline: (nextEntries, nextAgent) => {
         setEntries(nextEntries);
         setAgent(nextAgent);
@@ -196,6 +202,7 @@ function SharedSession({ snapshot }: { snapshot: AgentShareSnapshot }) {
   const composerNote = getComposerNote({
     agentLoaded: agent !== null,
     waitingForOwner,
+    permissions: agent?.pendingPermissions,
     agentBusy,
     connectionState,
   });
@@ -222,23 +229,32 @@ function SharedSession({ snapshot }: { snapshot: AgentShareSnapshot }) {
         ))}
       </div>
       {collaboration ? (
-        <form className="share-composer" onSubmit={handleSubmit}>
-          {composerNote ? <p className="share-composer-note">{composerNote}</p> : null}
-          {connectionError ? <p className="share-composer-error">{connectionError}</p> : null}
-          <textarea
-            value={draft}
-            onChange={handleDraftChange}
-            placeholder="Continue this session…"
-            rows={3}
-            disabled={expired}
+        <>
+          <SharedSessionQuestions
+            connection={connection}
+            agent={agent}
+            online={connectionState === "online"}
+            supported={questionSupport}
+            expiresAt={collaboration.expiresAt}
           />
-          <div className="share-composer-actions">
-            <span>Only this shared session is available through this link.</span>
-            <button type="submit" disabled={!canSend}>
-              {sending ? "Sending…" : "Send"}
-            </button>
-          </div>
-        </form>
+          <form className="share-composer" onSubmit={handleSubmit}>
+            {composerNote ? <p className="share-composer-note">{composerNote}</p> : null}
+            {connectionError ? <p className="share-composer-error">{connectionError}</p> : null}
+            <textarea
+              value={draft}
+              onChange={handleDraftChange}
+              placeholder="Continue this session…"
+              rows={3}
+              disabled={expired}
+            />
+            <div className="share-composer-actions">
+              <span>Only this shared session is available through this link.</span>
+              <button type="submit" disabled={!canSend}>
+                {sending ? "Sending…" : "Send"}
+              </button>
+            </div>
+          </form>
+        </>
       ) : null}
     </section>
   );
