@@ -279,6 +279,7 @@ export const ar: TranslationResources = {
   },
   agentPanel: {
     share: {
+      hostAddressRequired: "اضبط عنوان اتصال مباشر لهذا المضيف لإنشاء روابط المشاركة.",
       action: "مشاركة الجلسة",
       title: "مشاركة الجلسة؟",
       warning:

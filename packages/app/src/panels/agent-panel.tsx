@@ -84,6 +84,7 @@ import { buildDraftPanelDescriptor } from "@/panels/draft-panel-descriptor";
 import {
   type HostRuntimeConnectionStatus,
   useHostRuntimeClient,
+  useHostRuntimeSnapshot,
   useHostRuntimeConnectionStatus,
   useHostRuntimeIsConnected,
   useHostRuntimeLastError,
@@ -121,6 +122,11 @@ import { applyLegacyDaemonWorkspaceOwnership } from "@/workspace/legacy-daemon-w
 import type { WorkspaceFileOpenRequest } from "@/workspace/file-open";
 import { buildDraftAgentSetup, type ClientSlashCommand } from "@/client-slash-commands";
 import { ShareSessionModal } from "@/agent-sharing/share-session-modal";
+import { resolveAgentShareBaseUrl } from "@/agent-sharing/host-url";
+import {
+  FloatingHeaderOverlay,
+  useFloatingHeaderOverlayClearance,
+} from "@/components/floating-header";
 
 interface ChatAgentStateShape {
   serverId: string | null;
@@ -1308,13 +1314,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
 
   const dockContent = (
     <View style={styles.contentContainer}>
-      {isWeb ? (
-        <AgentShareButton
-          serverId={serverId}
-          agentId={agentId}
-          disabled={isArchivingCurrentAgent}
-        />
-      ) : null}
+      <AgentShareButton serverId={serverId} agentId={agentId} disabled={isArchivingCurrentAgent} />
 
       {streamContent}
 
@@ -1476,37 +1476,52 @@ function AgentShareButton({
 }) {
   const { t } = useTranslation();
   const client = useHostRuntimeClient(serverId);
+  const runtime = useHostRuntimeSnapshot(serverId);
+  const hosts = useHosts();
+  const shareBaseUrl = resolveAgentShareBaseUrl(
+    hosts.find((host) => host.serverId === serverId),
+    runtime?.activeConnectionId ?? null,
+  );
+  const headerClearance = useFloatingHeaderOverlayClearance();
   const [isOpen, setIsOpen] = useState(false);
   const closeShare = useCallback(() => setIsOpen(false), []);
   const share = useCallback(() => setIsOpen(true), []);
 
   const buttonStyle = useCallback(
     ({ hovered, pressed }: { hovered?: boolean; pressed?: boolean }) => [
-      styles.shareButton,
+      styles.shareButton(headerClearance),
       (hovered || pressed) && styles.shareButtonActive,
     ],
-    [],
+    [headerClearance],
   );
 
   return (
     <>
-      <Tooltip delayDuration={400} enabledOnDesktop enabledOnMobile={false}>
-        <TooltipTrigger asChild>
-          <PressHighlight
-            testID="agent-share-button"
-            accessibilityRole="button"
-            accessibilityLabel={t("agentPanel.share.action")}
-            disabled={disabled || !client}
-            onPress={share}
-            style={buttonStyle}
-          >
-            <ThemedShare2 size={16} uniProps={foregroundMutedColorMapping} />
-          </PressHighlight>
-        </TooltipTrigger>
-        <TooltipContent side="left">{t("agentPanel.share.action")}</TooltipContent>
-      </Tooltip>
+      <FloatingHeaderOverlay>
+        <Tooltip delayDuration={400} enabledOnDesktop enabledOnMobile={false}>
+          <TooltipTrigger asChild>
+            <PressHighlight
+              testID="agent-share-button"
+              hitSlop={isNative ? 8 : undefined}
+              accessibilityRole="button"
+              accessibilityLabel={t("agentPanel.share.action")}
+              disabled={disabled || !client}
+              onPress={share}
+              style={buttonStyle}
+            >
+              <ThemedShare2 size={16} uniProps={foregroundMutedColorMapping} />
+            </PressHighlight>
+          </TooltipTrigger>
+          <TooltipContent side="left">{t("agentPanel.share.action")}</TooltipContent>
+        </Tooltip>
+      </FloatingHeaderOverlay>
       {isOpen && client ? (
-        <ShareSessionModal agentId={agentId} client={client} onClose={closeShare} />
+        <ShareSessionModal
+          agentId={agentId}
+          client={client}
+          shareBaseUrl={shareBaseUrl}
+          onClose={closeShare}
+        />
       ) : null}
     </>
   );
@@ -2000,9 +2015,9 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
   },
-  shareButton: {
+  shareButton: (headerClearance: number) => ({
     position: "absolute",
-    top: theme.spacing[3],
+    top: headerClearance + theme.spacing[3],
     right: theme.spacing[3],
     width: 32,
     height: 32,
@@ -2013,7 +2028,7 @@ const styles = StyleSheet.create((theme) => ({
     borderWidth: theme.borderWidth[1],
     borderColor: theme.colors.border,
     zIndex: 20,
-  },
+  }),
   shareButtonActive: {
     backgroundColor: theme.colors.surface2,
   },

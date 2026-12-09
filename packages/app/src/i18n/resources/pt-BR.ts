@@ -280,6 +280,8 @@ export const ptBR: TranslationResources = {
   },
   agentPanel: {
     share: {
+      hostAddressRequired:
+        "Configure um endereço direto para este host para criar links de compartilhamento.",
       action: "Compartilhar sessão",
       title: "Compartilhar sessão?",
       warning:

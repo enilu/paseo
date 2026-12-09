@@ -281,6 +281,7 @@ export const ru: TranslationResources = {
   },
   agentPanel: {
     share: {
+      hostAddressRequired: "Настройте прямой адрес этого хоста для создания ссылок общего доступа.",
       action: "Поделиться сеансом",
       title: "Поделиться сеансом?",
       warning:

@@ -1,7 +1,6 @@
 import {
   AgentShareCreateResponseSchema,
   sanitizeAgentShareEntries,
-  sealAgentShare,
   type AgentShareSnapshot,
 } from "@getpaseo/protocol/agent-share";
 import type {
@@ -9,12 +8,7 @@ import type {
   FetchAgentTimelinePayload,
 } from "@getpaseo/client/internal/daemon-client";
 import type { AgentShareCreateResponse } from "@getpaseo/protocol/messages";
-
-const DEFAULT_SHARE_BASE_URL = "https://paseo.sh";
-
-function configuredShareBaseUrl(): string {
-  return process.env.EXPO_PUBLIC_PASEO_SHARE_BASE_URL?.trim() || DEFAULT_SHARE_BASE_URL;
-}
+import { sealAgentShare } from "./seal";
 
 export interface CreateAgentShareInput {
   agentId: string;
@@ -27,7 +21,7 @@ export interface CreateAgentShareInput {
     createAgentShareAccess(agentId: string): Promise<AgentShareCreateResponse["payload"]>;
   };
   now?: () => Date;
-  shareBaseUrl?: string;
+  shareBaseUrl: string;
   request?: typeof fetch;
 }
 
@@ -62,7 +56,7 @@ export async function createAgentShare(input: CreateAgentShareInput): Promise<st
     };
   }
   const sealed = await sealAgentShare(snapshot);
-  const shareBaseUrl = (input.shareBaseUrl ?? configuredShareBaseUrl()).replace(/\/$/, "");
+  const shareBaseUrl = input.shareBaseUrl.replace(/\/$/, "");
   const response = await (input.request ?? fetch)(`${shareBaseUrl}/api/shares`, {
     method: "POST",
     headers: { "content-type": "application/json" },

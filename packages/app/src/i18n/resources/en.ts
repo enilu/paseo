@@ -277,6 +277,7 @@ export const en = {
   },
   agentPanel: {
     share: {
+      hostAddressRequired: "Configure a direct address for this host to create share links.",
       action: "Share session",
       title: "Share session?",
       warning:

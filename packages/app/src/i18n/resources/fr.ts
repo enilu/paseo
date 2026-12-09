@@ -282,6 +282,8 @@ export const fr: TranslationResources = {
   },
   agentPanel: {
     share: {
+      hostAddressRequired:
+        "Configurez une adresse directe pour cet hôte afin de créer des liens de partage.",
       action: "Partager la session",
       title: "Partager la session ?",
       warning:

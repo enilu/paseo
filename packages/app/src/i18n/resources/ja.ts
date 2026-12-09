@@ -281,6 +281,8 @@ export const ja: TranslationResources = {
   },
   agentPanel: {
     share: {
+      hostAddressRequired:
+        "共有リンクを作成するには、このホストの直接接続アドレスを設定してください。",
       action: "セッションを共有",
       title: "セッションを共有しますか？",
       warning:

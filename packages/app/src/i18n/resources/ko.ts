@@ -279,6 +279,7 @@ export const ko: TranslationResources = {
   },
   agentPanel: {
     share: {
+      hostAddressRequired: "공유 링크를 만들려면 이 호스트의 직접 연결 주소를 설정하세요.",
       action: "세션 공유",
       title: "세션을 공유할까요?",
       warning:

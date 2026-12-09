@@ -279,6 +279,7 @@ export const zhCN: TranslationResources = {
   },
   agentPanel: {
     share: {
+      hostAddressRequired: "请先为此主机配置直连地址，再创建分享链接。",
       action: "分享会话",
       title: "分享会话？",
       warning:

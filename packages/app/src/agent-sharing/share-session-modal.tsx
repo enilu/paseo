@@ -42,10 +42,16 @@ function reduceShare(state: ShareState, action: ShareAction): ShareState {
 interface ShareSessionModalProps {
   agentId: string;
   client: CreateAgentShareInput["client"];
+  shareBaseUrl: string | null;
   onClose: () => void;
 }
 
-export function ShareSessionModal({ agentId, client, onClose }: ShareSessionModalProps) {
+export function ShareSessionModal({
+  agentId,
+  client,
+  shareBaseUrl,
+  onClose,
+}: ShareSessionModalProps) {
   const { t } = useTranslation();
   const header = useMemo(() => ({ title: t("agentPanel.share.title") }), [t]);
   const [state, dispatch] = useReducer(reduceShare, {
@@ -64,18 +70,24 @@ export function ShareSessionModal({ agentId, client, onClose }: ShareSessionModa
   const create = useCallback(async () => {
     if (state.kind !== "configure") return;
     dispatch({ type: "create" });
+    if (!shareBaseUrl) {
+      dispatch({ type: "failed", error: t("agentPanel.share.hostAddressRequired") });
+      return;
+    }
     try {
       const url = await createAgentShare({
         agentId,
         client,
+        shareBaseUrl,
         allowCollaboration: state.allowCollaboration,
       });
       dispatch({ type: "created", url });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : t("agentPanel.share.failed");
-      dispatch({ type: "failed", error: message });
+    } catch {
+      // Native conversion errors can embed the entire plaintext snapshot, including access
+      // tokens. Keep those low-level error strings out of the UI and logs.
+      dispatch({ type: "failed", error: t("agentPanel.share.failed") });
     }
-  }, [agentId, client, state, t]);
+  }, [agentId, client, shareBaseUrl, state, t]);
 
   if (state.kind === "ready") return <ShareLinkModal url={state.url} onClose={onClose} />;
 
