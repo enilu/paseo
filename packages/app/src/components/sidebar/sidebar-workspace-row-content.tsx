@@ -36,6 +36,7 @@ import {
   SidebarWorkspaceArchiveButton,
 } from "@/components/sidebar/sidebar-workspace-menu";
 import { useWorkspaceLabelDefinitions } from "@/workspace-labels";
+import { titleInitial } from "@/utils/title-initial";
 
 const needsInputColorMapping = (theme: Theme) => ({
   color: theme.colors.surface0,
@@ -107,7 +108,6 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   workspace,
   hostBadge,
   leadingProjectName = null,
-  leadingProjectIconDataUri = null,
   serviceSummary = null,
   backdrop,
   isHovered,
@@ -166,9 +166,10 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   } else if (leadingProjectName) {
     leadingVisual = (
       <ProjectStatusIndicator
-        iconDataUri={leadingProjectIconDataUri}
-        displayName={leadingProjectName}
-        projectViewKey={workspace.projectViewKey}
+        iconDataUri={null}
+        displayName={workspace.name}
+        initial={titleInitial(workspace.name)}
+        projectViewKey={workspace.workspaceId}
         statusBucket={workspace.statusBucket}
         backdrop={backdrop}
         loading={isLoading}

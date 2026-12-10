@@ -118,6 +118,7 @@ export function ProjectStatusIndicator({
   backdrop,
   loading = false,
   testID,
+  initial,
 }: {
   iconDataUri: string | null;
   displayName: string;
@@ -127,10 +128,11 @@ export function ProjectStatusIndicator({
   backdrop: SidebarSurfaceBackdrop;
   loading?: boolean;
   testID?: string;
+  /** Workspace rows use their title's first character instead of the project initial. */
+  initial?: string;
 }) {
-  const placeholderInitial = projectIconPlaceholderLabelFromDisplayName(displayName)
-    .charAt(0)
-    .toUpperCase();
+  const placeholderInitial =
+    initial ?? projectIconPlaceholderLabelFromDisplayName(displayName).charAt(0).toUpperCase();
   // A row that's still starting up and a row that's working are both "busy", and at this size
   // there's no room to draw the difference — so `loading` just resolves to the running bucket
   // and they share one badge.
