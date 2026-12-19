@@ -152,6 +152,7 @@ pub struct Snapshot {
     pub rejected_draft: Option<String>,
     pub can_outline: bool,
     pub can_queue: bool,
+    pub can_upload_image_attachments: bool,
     pub outline: Value,
     pub uploaded_file: Option<(String, crate::uploads::UploadedAttachment)>,
 }
@@ -189,6 +190,7 @@ pub fn start(runtime: &tokio::runtime::Handle, config: ConnectionConfig) -> Work
                     state.can_fork=connection.server_info["features"]["agentForkContext"]==true;
                     state.can_outline=connection.server_info["features"]["agentTimelinePromptIndex"]==true;
                     state.can_queue=connection.server_info["features"]["nonAgentMessageQueue"]==true;
+                    state.can_upload_image_attachments=connection.server_info["features"]["uploadedImageAttachments"]==true;
                     state.can_add_project=connection.server_info["features"]["projectAdd"]==true;
                     state.can_mark_unread=connection.server_info["features"]["workspaceMarkUnread"]==true;
                     state.can_undo_workspace_archive=connection.server_info["features"]["workspaceArchiveUndo"]==true;
@@ -917,8 +919,30 @@ impl Session {
                 }
                 let images =
                     tokio::task::spawn_blocking(move || crate::images::encode(&images)).await??;
-                let wire_attachments: Vec<Value> =
+                let mut wire_attachments: Vec<Value> =
                     attachments.iter().map(|a| a.to_wire()).collect();
+                if self.state.can_upload_image_attachments {
+                    // Hosts with uploadedImageAttachments resolve role:"image" uploads into
+                    // native vision blocks; this matches the web client's send path.
+                    for image in &images {
+                        let data = image["data"].as_str().unwrap_or_default();
+                        let bytes = base64::Engine::decode(
+                            &base64::engine::general_purpose::STANDARD,
+                            data,
+                        )
+                        .map_err(|_| anyhow::anyhow!("图片附件编码错误，请重新添加"))?;
+                        let uploaded = crate::uploads::upload_file_bytes(
+                            &self.rpc,
+                            &format!("{}.png", Uuid::new_v4()),
+                            bytes,
+                            "0",
+                        )
+                        .await?;
+                        let mut wire = uploaded.to_wire();
+                        wire["role"] = json!("image");
+                        wire_attachments.push(wire);
+                    }
+                }
                 let mut request = json!({"type":"send_agent_message_request","agentId":self.state.active_agent,
                     "text":body,"messageId":message_id,"activeTurnBehavior":behavior,"images":images});
                 if !wire_attachments.is_empty() {
