@@ -1,5 +1,4 @@
-import { ThemeProvider, useTheme } from "@react-navigation/native";
-import { Stack } from "expo-router";
+import { Stack, ThemeProvider, useTheme } from "expo-router";
 import {
   isValidElement,
   type ComponentProps,

@@ -157,6 +157,7 @@ export function DesktopModelPicker({
 
   return (
     <Combobox
+      opaqueSurface
       options={NO_OPTIONS}
       value=""
       onSelect={noop}

@@ -363,6 +363,7 @@ function NarrowPaneModelDialog({
 
   return (
     <AdaptiveModalSheet
+      opaqueSurface
       header={header}
       visible={visible}
       onClose={onClose}

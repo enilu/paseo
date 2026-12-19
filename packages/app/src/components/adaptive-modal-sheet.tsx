@@ -276,19 +276,25 @@ const WEB_ENTER_STYLE = {
   animationTimingFunction: "ease-out",
 } as unknown as ViewStyle;
 
-/** The compact sheet's surface: Gorhom's `backgroundComponent` for every bottom sheet. */
-export function SheetBackground({ style }: BottomSheetBackgroundProps) {
+function resolveOpaqueSurfaceColor(opaqueSurface: boolean, opaqueColor: string) {
+  return opaqueSurface ? opaqueColor : undefined;
+}
+
+export function SheetBackground({
+  style,
+  backgroundColor,
+}: BottomSheetBackgroundProps & { backgroundColor?: string }) {
   const { theme } = useUnistyles();
   const combinedStyle = useMemo(
     () => [
       style,
       {
-        backgroundColor: theme.colors.surface0,
+        backgroundColor: backgroundColor ?? theme.colors.surface0,
         borderTopLeftRadius: theme.borderRadius["2xl"],
         borderTopRightRadius: theme.borderRadius["2xl"],
       },
     ],
-    [style, theme.colors.surface0, theme.borderRadius],
+    [backgroundColor, style, theme.colors.surface0, theme.borderRadius],
   );
   return <Animated.View pointerEvents="none" style={combinedStyle} />;
 }
@@ -627,6 +633,8 @@ export interface AdaptiveModalSheetProps {
   contentStyle?: StyleProp<ViewStyle>;
   /** Re-establishes caller-owned contexts inside the native or compact sheet portal. */
   contextBridge?: ContextBridge | null;
+  /** Keep the card surface solid when custom background transparency is enabled. */
+  opaqueSurface?: boolean;
   /**
    * Keys the body handles while the sheet is the top overlay, such as list navigation. Return true
    * from `onKeyDown` to claim the key. Escape closes the sheet unless the body lists it and claims it.
@@ -723,6 +731,7 @@ export function AdaptiveModalSheet({
   bodyStyle,
   contextBridge = null,
   keyboard,
+  opaqueSurface = false,
 }: AdaptiveModalSheetProps) {
   const { t } = useTranslation();
   const isMobile = useIsCompactFormFactor();
@@ -761,15 +770,24 @@ export function AdaptiveModalSheet({
     handleSheetDismiss();
     onDismiss?.();
   }, [handleSheetDismiss, onDismiss]);
+  const { theme } = useUnistyles();
+  const surfaceColor = resolveOpaqueSurfaceColor(opaqueSurface, theme.colors.popover);
+  const renderSheetBackground = useCallback(
+    (props: BottomSheetBackgroundProps) => (
+      <SheetBackground {...props} backgroundColor={surfaceColor} />
+    ),
+    [surfaceColor],
+  );
 
   const desktopCardStyle = useMemo(
     () => [
       styles.desktopCard,
+      surfaceColor != null && { backgroundColor: surfaceColor },
       desktopHeight != null && { height: desktopHeight },
       desktopMaxWidth != null && { maxWidth: desktopMaxWidth },
       isWeb && WEB_ENTER_STYLE,
     ],
-    [desktopMaxWidth, desktopHeight],
+    [desktopMaxWidth, desktopHeight, surfaceColor],
   );
   const desktopOverlayStyle = useMemo(
     () => [
@@ -842,7 +860,7 @@ export function AdaptiveModalSheet({
         onDismiss={handleDismiss}
         backdropOpacity={0.45}
         enablePanDownToClose
-        backgroundComponent={SheetBackground}
+        backgroundComponent={renderSheetBackground}
         handleComponent={SheetHandle}
         keyboardBehavior="extend"
         keyboardBlurBehavior="restore"

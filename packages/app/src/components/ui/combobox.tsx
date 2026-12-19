@@ -138,6 +138,8 @@ export interface ComboboxProps {
   desktopLockWidth?: boolean;
   /** Fixed height for the desktop popover (overrides default 400px max). */
   desktopFixedHeight?: number;
+  /** Keep the picker surface solid when custom background transparency is enabled. */
+  opaqueSurface?: boolean;
   /** Content rendered above the scroll area on desktop (sticky header). */
   stickyHeader?: ReactNode;
   /** Controls rendered between the search field and the options, such as list tabs. */
@@ -178,19 +180,30 @@ function toNumericStyleValue(value: unknown): number | null {
   return null;
 }
 
-function ComboboxSheetBackground({ style }: BottomSheetBackgroundProps) {
+function resolveComboboxSurfaceColor(
+  opaqueSurface: boolean | undefined,
+  defaultColor: string,
+  opaqueColor: string,
+): string {
+  return opaqueSurface ? opaqueColor : defaultColor;
+}
+
+function ComboboxSheetBackground({
+  style,
+  backgroundColor,
+}: BottomSheetBackgroundProps & { backgroundColor: string }) {
   const { theme } = useUnistyles();
 
   const combinedStyle = useMemo(
     () => [
       style,
       {
-        backgroundColor: theme.colors.surface0,
+        backgroundColor,
         borderTopLeftRadius: theme.borderRadius["2xl"],
         borderTopRightRadius: theme.borderRadius["2xl"],
       },
     ],
-    [style, theme.colors.surface0, theme.borderRadius],
+    [backgroundColor, style, theme.borderRadius],
   );
 
   return <Animated.View pointerEvents="none" style={combinedStyle} />;
@@ -1062,6 +1075,7 @@ interface MobileBodyProps {
   handleSelect: (id: string) => void;
   renderOption: RenderOptionFn | undefined;
   children: ReactNode;
+  surfaceColor: string;
 }
 
 function MobileComboboxBody(props: MobileBodyProps): ReactElement | null {
@@ -1083,6 +1097,12 @@ function MobileComboboxSheet(props: MobileBodyProps): ReactElement {
   const comboboxTitleStyle = useMemo(
     () => [styles.comboboxTitle, { color: props.titleColor }],
     [props.titleColor],
+  );
+  const renderBackground = useCallback(
+    (backgroundProps: BottomSheetBackgroundProps) => (
+      <ComboboxSheetBackground {...backgroundProps} backgroundColor={props.surfaceColor} />
+    ),
+    [props.surfaceColor],
   );
   const body = props.hasChildren ? (
     props.children
@@ -1108,7 +1128,7 @@ function MobileComboboxSheet(props: MobileBodyProps): ReactElement {
       onDismiss={handleSheetDismiss}
       backdropOpacity={0.45}
       enablePanDownToClose
-      backgroundComponent={ComboboxSheetBackground}
+      backgroundComponent={renderBackground}
       handleIndicatorStyle={props.handleIndicatorStyle}
       keyboardBehavior="extend"
       keyboardBlurBehavior="none"
@@ -1213,6 +1233,7 @@ interface DesktopBodyProps {
   hasChildren: boolean;
   childrenScrollEnabled: boolean;
   children: ReactNode;
+  surfaceColor: string;
 }
 
 function DesktopComboboxChildrenBody(props: {
@@ -1348,7 +1369,7 @@ function DesktopComboboxBody(props: DesktopBodyProps): ReactElement | null {
           testID="combobox-desktop-container"
           entering={props.shouldUseDesktopFade ? FadeIn.duration(100) : undefined}
           exiting={props.shouldUseDesktopFade ? FadeOut.duration(100) : undefined}
-          style={styles.desktopContainer}
+          style={[styles.desktopContainer, { backgroundColor: props.surfaceColor }]}
           frameStyle={props.desktopFrameStyle}
           ref={setFloatingRef}
           collapsable={false}
@@ -1450,6 +1471,7 @@ export function Combobox({
   desktopMinWidth,
   desktopLockWidth,
   desktopFixedHeight,
+  opaqueSurface,
   stickyHeader,
   toolbar,
   footer,
@@ -1468,6 +1490,11 @@ export function Combobox({
   const active = useRetainedPanelActive();
   const floatingLayer = useOverlayLayer("floating");
   const titleColor = theme.colors.foreground;
+  const surfaceColor = resolveComboboxSurfaceColor(
+    opaqueSurface,
+    theme.colors.surface0,
+    theme.colors.popover,
+  );
   const effectiveOptionsPosition = resolveEffectiveOptionsPosition(isMobile, optionsPosition);
   const isDesktopAboveSearch = resolveIsDesktopAboveSearch(isMobile, effectiveOptionsPosition);
   const { height: windowHeight, width: windowWidth } = useWindowDimensions();
@@ -1813,6 +1840,7 @@ export function Combobox({
         emptyText={resolvedEmptyText}
         handleSelect={handleSelect}
         renderOption={renderOption}
+        surfaceColor={surfaceColor}
       >
         {children}
       </MobileComboboxBody>
@@ -1853,6 +1881,7 @@ export function Combobox({
       renderOption={renderOption}
       hasChildren={hasChildren}
       childrenScrollEnabled={desktopChildrenScrollEnabled}
+      surfaceColor={surfaceColor}
     >
       {children}
     </DesktopComboboxBody>

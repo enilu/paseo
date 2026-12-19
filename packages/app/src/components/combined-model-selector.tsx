@@ -308,6 +308,7 @@ function CompactCombinedModelSelector({
         toolbar={toolbar}
       />
       <AdaptiveModalSheet
+        opaqueSurface
         header={header}
         visible={isOpen}
         onClose={handleClose}
