@@ -44,6 +44,13 @@ use conversation::{draft_key, load_drafts, share_base_for};
 use settings::SettingsSection;
 
 type Picker = Entity<SelectState<SearchableVec<Choice>>>;
+#[derive(Clone)]
+pub(super) struct QueuedComposerMessage {
+    pub id: String,
+    pub text: String,
+    pub images: Vec<paseo_native_client::images::ComposerImage>,
+    pub attachments: Vec<paseo_native_client::uploads::UploadedAttachment>,
+}
 struct Question {
     data: Value,
     selected: HashSet<usize>,
@@ -133,6 +140,7 @@ pub struct Desktop {
     images: HashMap<String, Vec<paseo_native_client::images::ComposerImage>>,
     attachments: HashMap<String, Vec<paseo_native_client::uploads::UploadedAttachment>>,
     uploads_pending: HashSet<String>,
+    queued_messages: HashMap<String, Vec<QueuedComposerMessage>>,
     image_processing: Option<String>,
     image_task: Option<Task<()>>,
     settings_page: bool,
@@ -641,6 +649,7 @@ impl Desktop {
                 composer_images::load_attachments()
             },
             uploads_pending: HashSet::new(),
+            queued_messages: HashMap::new(),
             image_processing: None,
             image_task: None,
             drafts: if preview || temporary_endpoint.is_some() {
@@ -1430,6 +1439,23 @@ impl Desktop {
     ) {
         if self.active_draft().is_some() {
             self.submit_fork_draft(window, cx);
+            return;
+        }
+        let running = self.active_draft().is_none()
+            && (matches!(
+                text(&self.current_agent(), "status"),
+                "running" | "initializing"
+            ) || !self.state.permissions.is_empty());
+        if running
+            && behavior == paseo_native_client::controller::SendBehavior::Queue
+            && self.state.can_queue
+            && self.pending_send.is_none()
+            && !self.images_busy()
+            && self.uploads_pending.is_empty()
+        {
+            // Match the web client: a queued send stays in a local queue shown
+            // above the composer instead of disappearing into the daemon.
+            self.queue_current_input(window, cx);
             return;
         }
         if !self.state.permissions.is_empty()

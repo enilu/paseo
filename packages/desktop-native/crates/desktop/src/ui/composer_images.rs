@@ -401,6 +401,168 @@ impl Desktop {
         }
         row.into_any_element()
     }
+    pub(super) fn queue_track(&self, cx: &mut Context<Self>) -> AnyElement {
+        let key = self.image_key();
+        let mut column = div().flex().flex_col().gap_1().mb_2();
+        for item in self.queued_messages.get(&key).cloned().unwrap_or_default() {
+            let item_id = item.id.clone();
+            let send_id = item_id.clone();
+            let edit_key = key.clone();
+            let send_key = key.clone();
+            column = column.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py(px(6.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .bg(self.surface(HOVER, 0.85))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .truncate()
+                            .text_color(rgb(TEXT))
+                            .child(if item.text.trim().is_empty() {
+                                "[附件]".to_string()
+                            } else {
+                                item.text.clone()
+                            }),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("edit-queued-{item_id}")))
+                            .icon(gpui_kit::assets::IconName::Pencil)
+                            .ghost()
+                            .small()
+                            .accessibility_label("编辑排队消息")
+                            .tooltip("编辑排队消息")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.edit_queued_message(&edit_key, &item_id, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("send-queued-{send_id}")))
+                            .icon(gpui_kit::assets::IconName::ArrowUp)
+                            .ghost()
+                            .small()
+                            .accessibility_label("立即发送，中断当前任务")
+                            .tooltip("立即发送（中断当前任务）")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.send_queued_now(&send_key, &send_id, window, cx);
+                            })),
+                    ),
+            );
+        }
+        column.into_any_element()
+    }
+    pub(super) fn queue_current_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.composer.read(cx).value().to_string();
+        let images = self.current_images();
+        let attachments = self.current_attachments();
+        if text.trim().is_empty() && images.is_empty() && attachments.is_empty() {
+            return;
+        }
+        let key = self.image_key();
+        let item = QueuedComposerMessage {
+            id: uuid::Uuid::new_v4().to_string(),
+            text,
+            images,
+            attachments,
+        };
+        self.queued_messages
+            .entry(key.clone())
+            .or_default()
+            .push(item);
+        self.composer
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.clear_images(&key);
+        self.clear_attachments(&key);
+        cx.notify();
+    }
+    pub(super) fn edit_queued_message(
+        &mut self,
+        key: &str,
+        item_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(items) = self.queued_messages.get_mut(key) else {
+            return;
+        };
+        let Some(index) = items.iter().position(|q| q.id == item_id) else {
+            return;
+        };
+        let item = items.remove(index);
+        if items.is_empty() {
+            self.queued_messages.remove(key);
+        }
+        let target = self.image_key();
+        let text = item.text;
+        let images = item.images;
+        let attachments = item.attachments;
+        self.composer
+            .update(cx, |s, cx| s.set_value(text, window, cx));
+        if !images.is_empty() {
+            self.images.insert(target.clone(), images);
+        }
+        if !attachments.is_empty() {
+            self.attachments.insert(target, attachments);
+        }
+        self.persist_images();
+        self.persist_attachments();
+        cx.notify();
+    }
+    pub(super) fn send_queued_now(
+        &mut self,
+        key: &str,
+        item_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(items) = self.queued_messages.get_mut(key) else {
+            return;
+        };
+        let Some(index) = items.iter().position(|q| q.id == item_id) else {
+            return;
+        };
+        let item = items.remove(index);
+        if items.is_empty() {
+            self.queued_messages.remove(key);
+        }
+        // Composer content must be idle; refuse if the user is mid-send.
+        if self.pending_send.is_some() || self.draft_submitting.is_some() || self.images_busy() {
+            self.local_error = "正在发送其他内容，请稍后再试".into();
+            // put the item back at the front so nothing is lost
+            self.queued_messages
+                .entry(key.to_string())
+                .or_default()
+                .insert(0, item);
+            cx.notify();
+            return;
+        }
+        let target = self.image_key();
+        let text = item.text;
+        let images = item.images;
+        let attachments = item.attachments;
+        self.composer
+            .update(cx, |s, cx| s.set_value(text, window, cx));
+        if !images.is_empty() {
+            self.images.insert(target.clone(), images);
+        }
+        if !attachments.is_empty() {
+            self.attachments.insert(target, attachments);
+        }
+        self.send_with_behavior(
+            paseo_native_client::controller::SendBehavior::Interrupt,
+            window,
+            cx,
+        );
+        cx.notify();
+    }
     fn import_images(&mut self, sources: Vec<Source>, window: &mut Window, cx: &mut Context<Self>) {
         if self.image_processing.is_some()
             || self.pending_send.is_some()

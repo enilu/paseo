@@ -866,6 +866,12 @@ impl Desktop {
                         this.drop_images(paths, window, cx)
                     }))
                     .child(self.draft_attachment(cx))
+                    .when(
+                        self.queued_messages
+                            .get(&self.image_key())
+                            .is_some_and(|q| !q.is_empty()),
+                        |row| row.child(self.queue_track(cx)),
+                    )
                     .when(has_attachments, |row| row.child(self.attachment_chips(cx)))
                     .when(
                         !self.current_images().is_empty() || self.images_busy(),
