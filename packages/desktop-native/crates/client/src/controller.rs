@@ -154,6 +154,7 @@ pub struct Snapshot {
     pub can_queue: bool,
     pub can_upload_image_attachments: bool,
     pub outline: Value,
+    pub usage: crate::usage::UsageSnapshot,
     pub uploaded_file: Option<(String, crate::uploads::UploadedAttachment)>,
 }
 
@@ -222,6 +223,10 @@ pub fn start(runtime: &tokio::runtime::Handle, config: ConnectionConfig) -> Work
                             delay=1; session.state.ready=true;
                             updates_tx.send_replace(session.state.clone());
                             let mut timer=tokio::time::interval(Duration::from_millis(100));
+                    let mut usage_timer=tokio::time::interval(Duration::from_secs(300));
+                    usage_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    let usage_events=connection.events.resubscribe();
+                    let supports_usage=connection.server_info["features"]["usageSources"]==true;
                             loop {
                                 let result:Result<()>=tokio::select! {
                                     changed=views_rx.changed()=>{
@@ -295,6 +300,15 @@ pub fn start(runtime: &tokio::runtime::Handle, config: ConnectionConfig) -> Work
                                             if let Err(e)=result {session.state.error=e.to_string();}
                                         }
                                         session.dirty=true;Ok(())
+                                    },
+                                    _=usage_timer.tick(),if supports_usage=>{
+                                        let snapshot=crate::usage::load_summary(&connection.rpc,usage_events.resubscribe()).await;
+                                        if let Ok(snapshot)=snapshot
+                                            && session.state.usage.sources!=snapshot.sources {
+                                            session.state.usage=snapshot;
+                                            updates_tx.send_replace(session.state.clone());
+                                        }
+                                        Ok(())
                                     },
                                     event=connection.events.recv()=>{
                                         match event {

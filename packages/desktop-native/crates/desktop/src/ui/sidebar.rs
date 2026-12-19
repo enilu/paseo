@@ -78,6 +78,111 @@ impl Desktop {
     pub(super) fn start_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.new_workspace_draft(window, cx);
     }
+    pub(super) fn usage_bar(&self, _cx: &mut Context<Self>) -> AnyElement {
+        let mut row = div()
+            .w_full()
+            .px_3()
+            .py(px(8.))
+            .border_t_1()
+            .border_color(rgb(BORDER).alpha(0.35))
+            .flex()
+            .items_center()
+            .gap_3();
+        for source in &self.state.usage.sources {
+            if source.has_error && source.windows.is_empty() {
+                row = row.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .flex_none()
+                        .child(
+                            Icon::new(IconName::CircleAlert)
+                                .size(px(12.))
+                                .text_color(rgb(0xe5484d)),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(MUTED))
+                                .truncate()
+                                .child(source.label.clone()),
+                        ),
+                );
+                continue;
+            }
+            for window in &source.windows {
+                let Some(percent) = window.used_pct else {
+                    continue;
+                };
+                let clamped = percent.clamp(0.0, 100.0);
+                let tone = if clamped >= 90.0 {
+                    0xe5484d
+                } else if clamped >= 70.0 {
+                    0xe6b450
+                } else {
+                    GREEN
+                };
+                let label = if window.short_label.is_empty() {
+                    window.label.clone()
+                } else {
+                    window.short_label.clone()
+                };
+                row = row.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .id(SharedString::from(format!("usage-{}", source.id)))
+                        .tooltip({
+                            let source_label = source.label.clone();
+                            let window_label = if label.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" · {}", label)
+                            };
+                            move |window, cx| {
+                                let text =
+                                    format!("{}：{:.0}%{}", source_label, percent, window_label);
+                                gpui_kit::component::tooltip::Tooltip::new(text).build(window, cx)
+                            }
+                        })
+                        .child(
+                            div()
+                                .w(px(44.))
+                                .h(px(5.))
+                                .rounded_full()
+                                .bg(rgb(HOVER))
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .w(relative((clamped as f32) / 100.0))
+                                        .h_full()
+                                        .rounded_full()
+                                        .bg(rgb(tone)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(MUTED))
+                                .flex_none()
+                                .child(format!(
+                                    "{:.0}%{}",
+                                    percent,
+                                    if label.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!(" {}", label)
+                                    }
+                                )),
+                        ),
+                );
+            }
+        }
+        row.into_any_element()
+    }
     pub(super) fn sidebar_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let rows = navigation::sidebar_rows(
             &self.state,
@@ -201,6 +306,9 @@ impl Desktop {
                     )
                 },
             )
+            .when(!self.state.usage.sources.is_empty(), |column| {
+                column.child(self.usage_bar(cx))
+            })
             .child(
                 div()
                     .h(px(44.))

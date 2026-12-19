@@ -8,4 +8,5 @@ pub use controller::{Command, ConnectionConfig, Snapshot, Worker, start};
 pub mod forking;
 pub mod images;
 pub mod uploads;
+pub mod usage;
 pub use forking::ForkRequest;
