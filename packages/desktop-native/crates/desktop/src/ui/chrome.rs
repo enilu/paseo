@@ -742,14 +742,6 @@ impl Desktop {
                 |row| row.child(div().text_xs().text_color(rgb(MUTED)).child("正在运行")),
             )
             .child(
-                tool("latest", IconName::ArrowDown, "回到最新消息")
-                    .disabled(!active)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.list.scroll_to_end();
-                        cx.notify();
-                    })),
-            )
-            .child(
                 tool("session-menu", IconName::Ellipsis, "更多操作").dropdown_menu_with_anchor(
                     Anchor::TopRight,
                     move |menu, _, _| {
@@ -1069,6 +1061,38 @@ impl Desktop {
                         })
                         .flex_1()
                         .min_h_0(),
+                    )
+                    .when(
+                        self.active_draft().is_none()
+                            && !self.state.active_agent.is_empty()
+                            && self.list.is_scrolled_to_end() == Some(false),
+                        |row| {
+                            row.child(
+                                div()
+                                    .absolute()
+                                    .bottom(px(16.))
+                                    .left_0()
+                                    .right_0()
+                                    .flex()
+                                    .justify_center()
+                                    .child(
+                                        Button::new("jump-to-latest")
+                                            .icon(IconName::ArrowDown)
+                                            .ghost()
+                                            .size(px(40.))
+                                            .rounded_full()
+                                            .bg(self.surface(SURFACE, 0.96))
+                                            .border_1()
+                                            .border_color(rgb(BORDER))
+                                            .accessibility_label("回到最新消息")
+                                            .tooltip("回到最新消息")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.list.scroll_to_end();
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                        },
                     )
                     .child(self.outline_view(cx))
                     .when(self.state.view_loading, |row| {
