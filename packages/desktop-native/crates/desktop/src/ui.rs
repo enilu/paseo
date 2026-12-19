@@ -18,6 +18,7 @@ use paseo_native_client::{Command, ConnectionConfig, Snapshot, Worker};
 use paseo_native_protocol::{Value, json, text};
 use std::{
     collections::{HashMap, HashSet},
+    path::PathBuf,
     sync::Arc,
 };
 mod choices;
@@ -141,6 +142,7 @@ pub struct Desktop {
     attachments: HashMap<String, Vec<paseo_native_client::uploads::UploadedAttachment>>,
     uploads_pending: HashSet<String>,
     queued_messages: HashMap<String, Vec<QueuedComposerMessage>>,
+    image_preview: Option<PathBuf>,
     image_processing: Option<String>,
     image_task: Option<Task<()>>,
     settings_page: bool,
@@ -650,6 +652,7 @@ impl Desktop {
             },
             uploads_pending: HashSet::new(),
             queued_messages: HashMap::new(),
+            image_preview: None,
             image_processing: None,
             image_task: None,
             drafts: if preview || temporary_endpoint.is_some() {
@@ -1641,7 +1644,7 @@ impl Desktop {
                     .when(expanded, |r| r.py(px(4.)).bg(self.surface(SURFACE, 0.65)))
             });
         if user {
-            content = content.child(self.message_images(&entry.item));
+            content = content.child(self.message_images(&entry.item, cx));
         }
         if !user && !assistant {
             let title = if kind == "reasoning" {
@@ -1930,11 +1933,42 @@ impl Desktop {
 
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.settings_page {
+        let page = if self.settings_page {
             self.settings_view(window, cx)
         } else {
             self.chat_view(window, cx)
+        };
+        if let Some(path) = self.image_preview.clone() {
+            // Full-screen image preview, matching the original client: click
+            // anywhere or press Escape to close.
+            return div()
+                .id("image-preview-overlay")
+                .relative()
+                .size_full()
+                .bg(rgb(0x000000).alpha(0.88))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.image_preview = None;
+                    cx.notify();
+                }))
+                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.image_preview = None;
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(
+                    img(path)
+                        .max_w_full()
+                        .max_h_full()
+                        .object_fit(ObjectFit::Contain),
+                )
+                .into_any_element();
         }
+        page
     }
 }
 

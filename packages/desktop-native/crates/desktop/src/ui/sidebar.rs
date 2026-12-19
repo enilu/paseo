@@ -397,7 +397,44 @@ impl Desktop {
                 },
                 row.title
             ))
-            .tooltip(row.detail.clone())
+            .when(kind == Kind::Workspace || kind == Kind::Agent, |button| {
+                let card_title = row.title.clone();
+                let card_status = row.status.clone();
+                let card_branch = if kind == Kind::Workspace {
+                    self.state
+                        .workspaces
+                        .iter()
+                        .find(|w| text(w, "id") == row.id)
+                        .map(|w| text(&w["gitRuntime"], "currentBranch").to_string())
+                        .unwrap_or_default()
+                } else {
+                    self.state
+                        .agents
+                        .iter()
+                        .find(|a| text(a, "id") == row.id)
+                        .map(|a| text(a, "cwd").to_string())
+                        .unwrap_or_default()
+                };
+                let card_detail = row.detail.clone();
+                let status_label = match card_status.as_str() {
+                    "running" => "运行中",
+                    "needs_input" => "等待输入",
+                    "failed" => "出错",
+                    "attention" => "需要关注",
+                    _ => "空闲",
+                };
+                let mut summary = format!("{}\n{}", card_title, status_label);
+                if !card_branch.is_empty() {
+                    summary.push_str(&format!("\n分支 · {}", card_branch));
+                }
+                if !card_detail.is_empty() && card_detail != card_title {
+                    summary.push_str(&format!("\n{}", card_detail));
+                }
+                button.tooltip(summary).tooltip_placement(Placement::Right)
+            })
+            .when(kind == Kind::Project || kind == Kind::Hint, |button| {
+                button.tooltip(row.detail.clone())
+            })
             .disabled(kind == Kind::Hint)
             .child(
                 div()

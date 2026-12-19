@@ -4609,7 +4609,7 @@ dependencies = [
 
 [[package]]
 name = "paseo-native-client"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -4630,7 +4630,7 @@ dependencies = [
 
 [[package]]
 name = "paseo-native-desktop"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4651,7 +4651,7 @@ dependencies = [
 
 [[package]]
 name = "paseo-native-protocol"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "serde",
  "serde_json",

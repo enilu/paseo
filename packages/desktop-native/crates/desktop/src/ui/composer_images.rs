@@ -123,7 +123,7 @@ impl Desktop {
             self.persist_images();
         }
     }
-    pub(super) fn message_images(&self, item: &Value) -> AnyElement {
+    pub(super) fn message_images(&self, item: &Value, cx: &mut Context<Self>) -> AnyElement {
         let images = [text(item, "clientMessageId"), text(item, "messageId")]
             .into_iter()
             .filter(|id| !id.is_empty())
@@ -134,11 +134,29 @@ impl Desktop {
         let mut row = div().flex().flex_wrap().gap_2().mb_2();
         if let Some(images) = images {
             for image in images {
+                let path = image.path.clone();
+                let preview_id = SharedString::from(format!(
+                    "open-image-{}",
+                    image
+                        .path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("x")
+                ));
                 row = row.child(
-                    img(image.path.clone())
-                        .size(px(88.))
-                        .rounded(px(8.))
-                        .object_fit(ObjectFit::Cover),
+                    div()
+                        .id(preview_id)
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.image_preview = Some(path.clone());
+                            cx.notify();
+                        }))
+                        .child(
+                            img(image.path.clone())
+                                .size(px(88.))
+                                .rounded(px(8.))
+                                .object_fit(ObjectFit::Cover),
+                        ),
                 );
             }
         } else if let Some(images) = item["images"].as_array().filter(|i| !i.is_empty()) {
@@ -663,6 +681,8 @@ impl Desktop {
         for image in self.current_images() {
             let id = image.id.clone();
             let target_key = key.clone();
+            let preview_path = image.path.clone();
+            let preview_id = SharedString::from(format!("preview-image-{id}"));
             row = row.child(
                 div()
                     .relative()
@@ -673,9 +693,19 @@ impl Desktop {
                     .border_1()
                     .border_color(rgb(BORDER))
                     .child(
-                        img(image.path.clone())
+                        div()
+                            .id(preview_id)
                             .size_full()
-                            .object_fit(ObjectFit::Cover),
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.image_preview = Some(preview_path.clone());
+                                cx.notify();
+                            }))
+                            .child(
+                                img(image.path.clone())
+                                    .size_full()
+                                    .object_fit(ObjectFit::Cover),
+                            ),
                     )
                     .child(
                         Button::new(SharedString::from(format!("remove-image-{id}")))
