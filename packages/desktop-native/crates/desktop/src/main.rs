@@ -1,0 +1,42 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+extern crate gpui_kit as gpui;
+use gpui_kit::*;
+mod assets;
+mod config;
+mod theme;
+mod ui;
+fn main() {
+    tracing_subscriber::fmt().with_env_filter("warn").init();
+    let runtime = std::sync::Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("Unable to initialize network runtime"),
+    );
+    gpui_kit::application()
+        .with_assets(assets::Assets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Dark, None, cx);
+            theme::install(cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(1180.), px(820.)),
+                    cx,
+                ))),
+                window_min_size: Some(size(px(880.), px(600.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Paseo Native".into()),
+                    ..gpui_kit::component::TitleBar::title_bar_options()
+                }),
+                ..gpui_kit::component::TitleBar::window_options()
+            };
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                cx.new(|cx| ui::Desktop::new(runtime, window, cx))
+            })
+            .detach_and_log_err(cx);
+            cx.activate(true);
+        });
+}

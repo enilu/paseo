@@ -1,0 +1,628 @@
+use super::*;
+use chrome::tool;
+use gpui_kit::component::menu::ContextMenuExt;
+use gpui_kit::component::spinner::Spinner;
+use navigation::{Kind, Row};
+use unicode_normalization::UnicodeNormalization;
+use unicode_segmentation::UnicodeSegmentation;
+
+fn initial(title: &str) -> String {
+    let title: String = title.trim().nfc().collect();
+    let first = title.graphemes(true).next().unwrap_or("?");
+    if first.len() == 1 && first.as_bytes()[0].is_ascii_alphabetic() {
+        first.to_uppercase()
+    } else {
+        first.into()
+    }
+}
+fn status_color(bucket: &str) -> u32 {
+    match bucket {
+        "needs_input" => 0xdb932e,
+        "failed" => 0xf7796d,
+        "running" => 0x5caaf6,
+        "attention" => 0x35c264,
+        _ => SUBTLE,
+    }
+}
+pub(super) fn nav_label(icon: Icon, label: &'static str) -> AnyElement {
+    div()
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .child(icon.size(px(16.)).text_color(rgb(MUTED)))
+        .child(label)
+        .into_any_element()
+}
+fn identity(row: &Row) -> AnyElement {
+    let mut icon = div()
+        .relative()
+        .size(px(16.))
+        .flex_none()
+        .rounded(px(4.))
+        .bg(rgb(navigation::identity_color(&row.id)))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(10.))
+        .text_color(rgb(0xffffff))
+        .child(initial(&row.title));
+    if !row.status.is_empty() && row.status != "done" {
+        let badge = div()
+            .absolute()
+            .right(px(-3.))
+            .bottom(px(-3.))
+            .size(px(12.))
+            .rounded_full()
+            .border_2()
+            .border_color(rgb(SIDEBAR));
+        icon = icon.child(if row.status == "running" {
+            badge.border_0().bg(rgb(SIDEBAR)).child(
+                Spinner::new()
+                    .with_size(px(12.))
+                    .color(rgb(status_color(&row.status)).into()),
+            )
+        } else if row.status == "needs_input" {
+            badge.border_0().bg(rgb(SIDEBAR)).child(
+                Icon::new(IconName::CircleAlert)
+                    .size(px(12.))
+                    .text_color(rgb(status_color(&row.status))),
+            )
+        } else {
+            badge.bg(rgb(status_color(&row.status)))
+        });
+    }
+    icon.into_any_element()
+}
+impl Desktop {
+    pub(super) fn start_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_workspace_draft(window, cx);
+    }
+    pub(super) fn sidebar_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let rows = navigation::sidebar_rows(
+            &self.state,
+            &self.search.read(cx).value(),
+            self.show_archived,
+            &self.projects_open,
+            self.settings.host().pinned_collapsed,
+            &self.settings.host().pinned_order,
+        );
+        let count = rows.len();
+        let view = cx.entity().downgrade();
+        div()
+            .w(px(320.))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(self.surface(SIDEBAR, 0.82))
+            .child(
+                div()
+                    .px(px(8.))
+                    .pt(px(8.))
+                    .pb(px(6.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        Button::new("new-workspace")
+                            .child(nav_label(Icon::new(IconName::Plus), "新建工作区"))
+                            .accessibility_label("新建工作区")
+                            .ghost()
+                            .h(px(28.))
+                            .w_full()
+                            .justify_start()
+                            .disabled(!self.state.ready)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.start_workspace(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("search-sidebar")
+                            .child(nav_label(Icon::new(IconName::Search), "搜索"))
+                            .accessibility_label("搜索")
+                            .ghost()
+                            .h(px(28.))
+                            .w_full()
+                            .justify_start()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.search_visible = !this.search_visible;
+                                if this.search_visible {
+                                    this.search.update(cx, |s, cx| s.focus(window, cx));
+                                } else {
+                                    this.search.update(cx, |s, cx| s.set_value("", window, cx));
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("archived-sidebar")
+                            .child(nav_label(
+                                Icon::new(gpui_kit::assets::IconName::Archive),
+                                "已归档会话",
+                            ))
+                            .accessibility_label("已归档会话")
+                            .ghost()
+                            .h(px(28.))
+                            .w_full()
+                            .justify_start()
+                            .when(self.show_archived, |b| b.bg(rgb(HOVER)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_archived = !this.show_archived;
+                                cx.notify();
+                            })),
+                    )
+                    .when(self.search_visible, |r| {
+                        r.child(
+                            Input::new(&self.search)
+                                .prefix(Icon::new(IconName::Search).size_4())
+                                .cleanable(true),
+                        )
+                    }),
+            )
+            .child(
+                uniform_list("workspace-sidebar", count, move |range, _, cx| {
+                    view.update(cx, |this, cx| {
+                        range
+                            .map(|index| this.sidebar_row(rows[index].clone(), cx))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+                })
+                .track_scroll(&self.sidebar_scroll)
+                .on_drag_move(cx.listener(
+                    |this, event: &DragMoveEvent<pinned_order::PinnedDrag>, _, cx| {
+                        if event.drag(cx).endpoint != this.settings.endpoint {
+                            return;
+                        }
+                        this.pinned_drag_bounds = Some(event.bounds);
+                        this.update_pinned_drag(event.event.position, cx);
+                    },
+                ))
+                .flex_1()
+                .min_h_0()
+                .px_2(),
+            )
+            .when(
+                self.state.can_undo_workspace_archive && self.state.archived_workspace.is_some(),
+                |r| {
+                    r.child(
+                        Button::new("undo-sidebar-archive")
+                            .label("撤销归档")
+                            .accessibility_label("撤销归档")
+                            .ghost()
+                            .w_full()
+                            .disabled(self.state.busy)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(id) = this.state.archived_workspace.clone() {
+                                    this.dispatch(Command::UndoWorkspaceArchive(id), cx);
+                                }
+                            })),
+                    )
+                },
+            )
+            .child(
+                div()
+                    .h(px(44.))
+                    .px_3()
+                    .border_t_1()
+                    .border_color(rgb(BORDER).alpha(0.5))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        tool("add-project", IconName::Folder, "添加项目")
+                            .disabled(
+                                !self.state.ready || self.state.busy || !self.state.can_add_project,
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_surface(DialogKind::AddProject, window, cx)
+                            })),
+                    )
+                    .child(
+                        tool("connection-settings", IconName::Network, "连接设置").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.settings_section = SettingsSection::Connection;
+                                this.settings_page = true;
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child(if self.stress {
+                                "离线预览"
+                            } else if self.state.ready {
+                                "已连接"
+                            } else {
+                                "未连接"
+                            }),
+                    )
+                    .child(
+                        tool("settings", IconName::Settings, "设置").on_click(cx.listener(
+                            |this, _, window, cx| {
+                                this.settings_page = true;
+                                window.blur(cx);
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            )
+            .into_any_element()
+    }
+    fn sidebar_row(&self, row: Row, cx: &mut Context<Self>) -> AnyElement {
+        if row.kind == Kind::Section {
+            if row.id == "pinned" {
+                let collapsed = self.settings.host().pinned_collapsed;
+                return Button::new("toggle-pinned-section")
+                    .ghost()
+                    .w_full()
+                    .h(px(36.))
+                    .px_3()
+                    .justify_start()
+                    .accessibility_label(if collapsed {
+                        "展开置顶会话"
+                    } else {
+                        "收起置顶会话"
+                    })
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_size(px(12.))
+                            .text_color(rgb(MUTED))
+                            .child("已置顶")
+                            .child(
+                                Icon::new(if collapsed {
+                                    IconName::ChevronRight
+                                } else {
+                                    IconName::ChevronDown
+                                })
+                                .size(px(12.)),
+                            ),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let collapsed = this.settings.host().pinned_collapsed;
+                        this.settings.host_mut().pinned_collapsed = !collapsed;
+                        if !this.temporary_connection
+                            && let Err(error) = this.settings.save()
+                        {
+                            this.local_error = format!("折叠状态保存失败：{error}");
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element();
+            }
+            return div()
+                .h(px(36.))
+                .px_3()
+                .flex()
+                .items_center()
+                .text_size(px(12.))
+                .text_color(rgb(MUTED))
+                .child(row.title)
+                .into_any_element();
+        }
+        let kind = row.kind;
+        let id = row.id.clone();
+        let active = if kind == Kind::Workspace {
+            self.current_agent()["workspaceId"] == row.id
+        } else {
+            kind == Kind::Agent && self.state.active_agent == row.id
+        };
+        let mut leading = div()
+            .w(px(20.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center();
+        if kind == Kind::Project {
+            leading = leading.child(
+                div()
+                    .relative()
+                    .size(px(20.))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .group_hover("sidebar-row", |r| r.opacity(0.))
+                            .child(identity(&row)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .invisible()
+                            .group_hover("sidebar-row", |r| r.visible())
+                            .child(
+                                Icon::new(if row.open {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                })
+                                .size(px(14.))
+                                .text_color(rgb(MUTED)),
+                            ),
+                    ),
+            );
+        } else if kind == Kind::Workspace && row.pinned {
+            leading = leading.child(identity(&row));
+        } else if kind == Kind::Workspace || kind == Kind::Agent {
+            leading = leading.child(if row.status == "needs_input" {
+                Icon::new(IconName::CircleAlert)
+                    .size(px(14.))
+                    .text_color(rgb(status_color(&row.status)))
+                    .into_any_element()
+            } else if row.status == "running" {
+                Spinner::new()
+                    .with_size(px(12.))
+                    .color(rgb(status_color(&row.status)).into())
+                    .into_any_element()
+            } else {
+                div()
+                    .size(px(6.))
+                    .rounded_full()
+                    .bg(rgb(if row.status == "done" || row.status.is_empty() {
+                        SUBTLE
+                    } else {
+                        status_color(&row.status)
+                    }))
+                    .into_any_element()
+            });
+        }
+        let button = Button::new(SharedString::from(format!("sidebar-{kind:?}-{id}")))
+            .ghost()
+            .flex_1()
+            .min_w_0()
+            .h(px(34.))
+            .px_2()
+            .justify_start()
+            .accessibility_label(format!(
+                "{} {}",
+                if kind == Kind::Project {
+                    "展开项目"
+                } else {
+                    "打开"
+                },
+                row.title
+            ))
+            .tooltip(row.detail.clone())
+            .disabled(kind == Kind::Hint)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .min_w_0()
+                    .child(leading)
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .text_size(px(14.))
+                            .text_color(rgb(if active { TEXT } else { MUTED }))
+                            .child(row.title.clone()),
+                    ),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                match kind {
+                    Kind::Project => {
+                        if !this.projects_open.remove(&id) {
+                            this.projects_open.insert(id.clone());
+                        }
+                    }
+                    Kind::Workspace => {
+                        if this.current_agent()["workspaceId"] == id {
+                            return;
+                        }
+                        let remembered = this.settings.host().workspace_agents.get(&id).cloned();
+                        if let Some(agent) = this
+                            .state
+                            .agents
+                            .iter()
+                            .filter(|a| {
+                                text(a, "workspaceId") == id
+                                    && (this.show_archived == a["archivedAt"].is_string())
+                            })
+                            .max_by(|a, b| {
+                                (remembered.as_deref() == Some(text(a, "id")))
+                                    .cmp(&(remembered.as_deref() == Some(text(b, "id"))))
+                                    .then(text(a, "lastActivityAt").cmp(text(b, "lastActivityAt")))
+                            })
+                        {
+                            let agent_id = text(agent, "id").to_string();
+                            this.dispatch(Command::Open(agent_id), cx);
+                        } else {
+                            this.new_workspace_hint = Some(id.clone());
+                            this.open_surface(DialogKind::New, window, cx);
+                        }
+                    }
+                    Kind::Agent => this.dispatch(Command::Open(id.clone()), cx),
+                    _ => {}
+                }
+                cx.notify();
+            }));
+        let editing = self
+            .sidebar_rename
+            .as_ref()
+            .filter(|r| r.workspace_id == row.id);
+        let main = if let Some(rename) = editing {
+            div()
+                .flex_1()
+                .min_w_0()
+                .px_2()
+                .child(Input::new(&self.sidebar_name).disabled(rename.submitted.is_some()))
+                .into_any_element()
+        } else {
+            button.into_any_element()
+        };
+        let mut item = div()
+            .id(SharedString::from(format!("sidebar-row-{}", row.id)))
+            .h(px(36.))
+            .group("sidebar-row")
+            .w_full()
+            .flex()
+            .items_center()
+            .rounded(px(8.))
+            .when(active, |r| r.bg(rgb(HOVER)))
+            .pl(px(row.depth as f32 * 12.))
+            .child(main);
+        if kind == Kind::Project && row.id != "unassigned" && !row.detail.is_empty() {
+            let project = row.id.clone();
+            item = item.child(
+                tool(
+                    SharedString::from(format!("project-new-{}", row.id)),
+                    IconName::Plus,
+                    "新建会话",
+                )
+                .accessibility_label(format!("在项目 {} 新建会话", row.title))
+                .disabled(!self.state.ready || self.state.busy)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.new_project_task(&project, window, cx)
+                })),
+            );
+        }
+        if kind == Kind::Workspace {
+            if row.pinned && self.sidebar_rename.is_none() {
+                let view = cx.entity().downgrade();
+                let target_id = row.id.clone();
+                let drag = pinned_order::PinnedDrag {
+                    id: row.id.clone(),
+                    endpoint: self.settings.endpoint.clone(),
+                    title: row.title.clone(),
+                };
+                item = item
+                    .relative()
+                    .on_drag(drag, move |drag, _, window, cx| {
+                        let _ = view.update(cx, |this, cx| this.begin_pinned_drag(window, cx));
+                        cx.new(|_| drag.clone())
+                    })
+                    .on_drop(
+                        cx.listener(move |this, drag: &pinned_order::PinnedDrag, _, cx| {
+                            this.drop_pinned(drag, &target_id, cx)
+                        }),
+                    );
+                if let Some((id, before)) = &self.pinned_drop_target
+                    && id == &row.id
+                {
+                    item = item.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .h(px(2.))
+                            .bg(rgb(GREEN))
+                            .when(*before, |line| line.top_0())
+                            .when(!*before, |line| line.bottom_0()),
+                    );
+                }
+            }
+            let view = cx.entity().downgrade();
+            let target = row.clone();
+            let context_target = row.clone();
+            let can_unread = self.state.can_mark_unread;
+            let enabled = self.state.ready && !self.state.busy;
+            let branch = self
+                .state
+                .workspaces
+                .iter()
+                .find(|w| text(w, "id") == row.id)
+                .map(|w| text(&w["gitRuntime"], "currentBranch").to_string())
+                .unwrap_or_default();
+            let context_branch = branch.clone();
+            let open_id = row.id.clone();
+            let cancel_id = row.id.clone();
+            let context_view = view.clone();
+            item = item.child(
+                tool(
+                    SharedString::from(format!(
+                        "workspace-menu-{}-{}",
+                        row.id, self.sidebar_menu_generation
+                    )),
+                    IconName::Ellipsis,
+                    "会话操作",
+                )
+                .accessibility_label(format!("会话操作 {}", row.title))
+                .disabled(!self.state.ready || self.state.busy)
+                .when(
+                    self.sidebar_menu_open.as_deref() != Some(row.id.as_str()),
+                    |b| b.invisible().group_hover("sidebar-row", |r| r.visible()),
+                )
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                    sidebar_actions::workspace_menu(
+                        menu,
+                        view.clone(),
+                        target.clone(),
+                        can_unread,
+                        branch.clone(),
+                        enabled,
+                    )
+                })
+                .on_open_change({
+                    let view = cx.entity().downgrade();
+                    move |open, _, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            if *open {
+                                this.sidebar_menu_open = Some(open_id.clone());
+                            } else if this.sidebar_menu_open.as_deref() == Some(open_id.as_str()) {
+                                this.sidebar_menu_open = None;
+                            }
+                            cx.notify();
+                        });
+                    }
+                }),
+            );
+            item = item.on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape"
+                    && this
+                        .sidebar_rename
+                        .as_ref()
+                        .is_some_and(|r| r.workspace_id == cancel_id && r.submitted.is_none())
+                {
+                    this.sidebar_rename = None;
+                    window.blur(cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }));
+            return item
+                .context_menu(move |menu, _, _| {
+                    sidebar_actions::workspace_menu(
+                        menu,
+                        context_view.clone(),
+                        context_target.clone(),
+                        can_unread,
+                        context_branch.clone(),
+                        enabled,
+                    )
+                })
+                .into_any_element();
+        }
+        item.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::initial;
+    #[test]
+    fn initials_preserve_graphemes() {
+        assert_eq!(initial(" paseo"), "P");
+        assert_eq!(initial("看板"), "看");
+        assert_eq!(initial("👩‍💻 work"), "👩‍💻");
+        assert_eq!(initial(""), "?");
+    }
+}

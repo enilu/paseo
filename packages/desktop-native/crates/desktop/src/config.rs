@@ -1,0 +1,232 @@
+use anyhow::{Context, Result};
+use directories::ProjectDirs;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HostSettings {
+    pub share_base: String,
+    pub active_agent: String,
+    pub open_tabs: Vec<String>,
+    pub workspace_agents: HashMap<String, String>,
+    pub pinned_collapsed: bool,
+    pub pinned_order: Vec<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub endpoint: String,
+    pub client_id: String,
+    pub appearance: paseo_native_client::appearance::Appearance,
+    pub hosts: HashMap<String, HostSettings>,
+    pub auto_connect: bool,
+    pub ctrl_enter_send: bool,
+    pub chat: ChatSettings,
+}
+#[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum SendShortcut {
+    Enter,
+    #[default]
+    CtrlEnter,
+}
+#[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ChatDisplay {
+    Full,
+    #[default]
+    CollapseToolCalls,
+    CollapseTurns,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChatSettings {
+    pub send_shortcut: Option<SendShortcut>,
+    pub send_behavior: paseo_native_client::controller::SendBehavior,
+    pub auto_expand_reasoning: bool,
+    pub display: ChatDisplay,
+    pub outline: bool,
+}
+impl Default for ChatSettings {
+    fn default() -> Self {
+        Self {
+            send_shortcut: None,
+            send_behavior: Default::default(),
+            auto_expand_reasoning: false,
+            display: Default::default(),
+            outline: true,
+        }
+    }
+}
+impl Settings {
+    pub fn send_shortcut(&self) -> Option<SendShortcut> {
+        self.chat
+            .send_shortcut
+            .or(self.ctrl_enter_send.then_some(SendShortcut::CtrlEnter))
+    }
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            endpoint: "ws://127.0.0.1:6768/ws".into(),
+            client_id: uuid::Uuid::new_v4().to_string(),
+            appearance: Default::default(),
+            hosts: HashMap::new(),
+            auto_connect: false,
+            ctrl_enter_send: true,
+            chat: Default::default(),
+        }
+    }
+}
+impl Settings {
+    pub fn host(&self) -> HostSettings {
+        self.hosts
+            .get(self.endpoint.trim())
+            .cloned()
+            .unwrap_or_default()
+    }
+    pub fn host_mut(&mut self) -> &mut HostSettings {
+        self.hosts
+            .entry(self.endpoint.trim().to_string())
+            .or_default()
+    }
+    pub fn drafts_path() -> Result<PathBuf> {
+        Ok(Self::path()?.with_file_name("drafts.json"))
+    }
+    fn path() -> Result<PathBuf> {
+        Ok(ProjectDirs::from("sh", "Paseo", "Paseo Native")
+            .context("AppData directory unavailable")?
+            .config_dir()
+            .join("settings.json"))
+    }
+    pub fn load() -> Result<Self> {
+        let path = Self::path()?;
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        let mut settings: Self = serde_json::from_slice(&std::fs::read(path)?)
+            .context("Unable to read native settings")?;
+        settings.appearance.normalize();
+        Ok(settings)
+    }
+    pub fn wallpaper_dir() -> Result<PathBuf> {
+        Ok(ProjectDirs::from("sh", "Paseo", "Paseo Native")
+            .context("AppData directory unavailable")?
+            .data_local_dir()
+            .join("wallpapers"))
+    }
+    pub fn save(&self) -> Result<()> {
+        let path = Self::path()?;
+        self.save_to(&path)
+    }
+    fn save_to(&self, path: &std::path::Path) -> Result<()> {
+        std::fs::create_dir_all(path.parent().context("Invalid config directory")?)?;
+        let temporary = path.with_extension("json.tmp");
+        std::fs::write(&temporary, serde_json::to_vec_pretty(self)?)?;
+        std::fs::rename(temporary, path)?;
+        Ok(())
+    }
+    fn credential(&self) -> Result<keyring::Entry> {
+        keyring::Entry::new("Paseo Native", &self.endpoint)
+            .context("Windows Credential Manager unavailable")
+    }
+    pub fn password(&self) -> Result<String> {
+        match self.credential()?.get_password() {
+            Ok(password) => Ok(password),
+            Err(keyring::Error::NoEntry) => Ok(String::new()),
+            Err(error) => Err(error.into()),
+        }
+    }
+    pub fn save_password(&self, password: &str) -> Result<()> {
+        let entry = self.credential()?;
+        if password.is_empty() {
+            match entry.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+                Err(e) => Err(e.into()),
+            }
+        } else {
+            entry
+                .set_password(password)
+                .context("Unable to save password")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pinned_order_persists_per_host_and_legacy_settings_default_to_no_custom_order() {
+        let legacy: HostSettings = serde_json::from_str("{}").unwrap();
+        assert!(legacy.pinned_order.is_empty());
+        let mut settings = Settings {
+            endpoint: "wss://one.example/ws".into(),
+            ..Default::default()
+        };
+        settings.host_mut().pinned_order = vec!["b".into(), "a".into()];
+        settings.endpoint = "wss://two.example/ws".into();
+        settings.host_mut().pinned_order = vec!["z".into()];
+        let directory =
+            std::env::temp_dir().join(format!("paseo-pin-order-{}", uuid::Uuid::new_v4()));
+        let path = directory.join("settings.json");
+        settings.save_to(&path).unwrap();
+        let mut restored: Settings =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(restored.host().pinned_order, vec!["z"]);
+        restored.endpoint = "wss://one.example/ws".into();
+        assert_eq!(restored.host().pinned_order, vec!["b", "a"]);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(directory).unwrap();
+    }
+    #[test]
+    fn settings_round_trip_keeps_each_hosts_share_service_and_active_agent() {
+        let mut s = Settings {
+            endpoint: "wss://one.example/ws".into(),
+            ..Default::default()
+        };
+        s.host_mut().share_base = "https://shares.one.example".into();
+        s.host_mut().active_agent = "agent-one".into();
+        s.host_mut().pinned_collapsed = true;
+        s.endpoint = "wss://two.example/ws".into();
+        assert!(s.host().share_base.is_empty());
+        assert!(s.host().active_agent.is_empty());
+        assert!(!s.host().pinned_collapsed);
+        s.host_mut().active_agent = "agent-two".into();
+        let mut loaded: Settings =
+            serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+        assert_eq!(loaded.host().active_agent, "agent-two");
+        loaded.endpoint = "wss://one.example/ws".into();
+        assert_eq!(loaded.host().active_agent, "agent-one");
+        assert_eq!(loaded.host().share_base, "https://shares.one.example");
+        assert!(loaded.host().pinned_collapsed);
+    }
+    #[test]
+    fn earlier_preferences_get_safe_startup_and_shortcut_defaults() {
+        let s: Settings =
+            serde_json::from_str(r#"{"endpoint":"wss://example.com/ws","client_id":"existing"}"#)
+                .unwrap();
+        assert!(!s.auto_connect);
+        assert!(s.ctrl_enter_send);
+        assert!(!s.host().pinned_collapsed);
+        assert_eq!(s.client_id, "existing");
+        assert!(!s.chat.auto_expand_reasoning);
+        assert!(s.chat.outline);
+        let old: Settings = serde_json::from_str(r#"{"ctrl_enter_send":false}"#).unwrap();
+        assert!(old.send_shortcut().is_none());
+        let mut changed = old;
+        changed.chat.send_shortcut = Some(SendShortcut::Enter);
+        changed.chat.display = ChatDisplay::CollapseTurns;
+        changed.chat.auto_expand_reasoning = true;
+        changed.chat.outline = false;
+        changed.chat.send_behavior = paseo_native_client::controller::SendBehavior::Steer;
+        let restored: Settings =
+            serde_json::from_slice(&serde_json::to_vec(&changed).unwrap()).unwrap();
+        assert!(restored.send_shortcut() == Some(SendShortcut::Enter));
+        assert!(restored.chat.display == ChatDisplay::CollapseTurns);
+        assert!(restored.chat.auto_expand_reasoning && !restored.chat.outline);
+        assert!(
+            restored.chat.send_behavior == paseo_native_client::controller::SendBehavior::Steer
+        );
+    }
+}

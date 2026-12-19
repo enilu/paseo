@@ -1,0 +1,417 @@
+use super::*;
+use crate::config::{ChatDisplay, SendShortcut};
+use paseo_native_client::controller::SendBehavior;
+use paseo_native_protocol::TimelineEntry;
+
+pub(super) fn key_action(
+    settings: &Settings,
+    control: bool,
+    shift: bool,
+    alt: bool,
+    running: bool,
+) -> Option<SendBehavior> {
+    if shift || alt {
+        return None;
+    }
+    match settings.send_shortcut()? {
+        SendShortcut::CtrlEnter if !control => None,
+        SendShortcut::Enter if control && running => Some(match settings.chat.send_behavior {
+            SendBehavior::Queue => SendBehavior::Interrupt,
+            _ => SendBehavior::Queue,
+        }),
+        _ => Some(settings.chat.send_behavior),
+    }
+}
+pub(super) fn details_open(
+    kind: &str,
+    chat: &crate::config::ChatSettings,
+    override_value: Option<bool>,
+) -> bool {
+    override_value.unwrap_or(if kind == "reasoning" {
+        chat.auto_expand_reasoning
+    } else {
+        chat.display == ChatDisplay::Full
+    })
+}
+#[derive(Default)]
+pub(super) struct FoldedTurns {
+    pub hidden: HashSet<usize>,
+    pub summaries: HashMap<usize, (String, usize, usize)>,
+}
+pub(super) fn fold_turns(
+    entries: &[Arc<TimelineEntry>],
+    active: bool,
+    expanded: &HashSet<String>,
+) -> FoldedTurns {
+    let mut result = FoldedTurns::default();
+    let mut start = 0;
+    while start < entries.len() {
+        let mut end = start + 1;
+        while end < entries.len() {
+            let a = &entries[end - 1];
+            let b = &entries[end];
+            let boundary = match (a.turn_id.as_deref(), b.turn_id.as_deref()) {
+                (Some(a), Some(b)) => a != b,
+                _ => matches!(text(&b.item, "type"), "user_message" | "provider_switch"),
+            };
+            if boundary {
+                break;
+            }
+            end += 1;
+        }
+        // Partial history and running turns never hide their current work.
+        if text(&entries[start].item, "type") == "user_message"
+            && (end < entries.len() || !active)
+            && let Some(reply) = (start + 1..end)
+                .rev()
+                .find(|&i| text(&entries[i].item, "type") == "assistant_message")
+        {
+            let work: Vec<_> = (start + 1..reply)
+                .filter(|&i| {
+                    matches!(
+                        text(&entries[i].item, "type"),
+                        "assistant_message" | "reasoning" | "tool_call"
+                    )
+                })
+                .collect();
+            if !work.is_empty() {
+                let key = entries[start].key();
+                let tools = work
+                    .iter()
+                    .filter(|&&i| text(&entries[i].item, "type") == "tool_call")
+                    .count();
+                result
+                    .summaries
+                    .insert(start, (key.clone(), work.len(), tools));
+                if !expanded.contains(&key) {
+                    result.hidden.extend(work);
+                }
+            }
+        }
+        start = end;
+    }
+    result
+}
+pub(super) fn settings_picker(
+    items: &[(&str, &str)],
+    value: &str,
+    window: &mut Window,
+    cx: &mut Context<Desktop>,
+) -> Picker {
+    let choices: Vec<Choice> = items
+        .iter()
+        .map(|(id, label)| Choice {
+            id: (*id).into(),
+            label: (*label).into(),
+            description: String::new(),
+            unavailable: false,
+        })
+        .collect();
+    let picker = cx.new(|cx| SelectState::new(SearchableVec::new(choices), None, window, cx));
+    picker.update(cx, |s, cx| {
+        s.set_selected_value(&value.to_string(), window, cx)
+    });
+    picker
+}
+impl Desktop {
+    pub(super) fn refresh_chat_layout(&mut self, cx: &mut Context<Self>) {
+        self.folded_turns = if self.settings.chat.display == ChatDisplay::CollapseTurns {
+            fold_turns(
+                &self.state.timeline.entries,
+                transcript::is_active(&self.state),
+                &self.expanded_turns,
+            )
+        } else {
+            FoldedTurns::default()
+        };
+        let count = self.state.timeline.entries.len();
+        self.list.splice(0..count, count);
+        cx.notify();
+    }
+    pub(super) fn chat_setting_changed(
+        &mut self,
+        field: &str,
+        value: &str,
+        cx: &mut Context<Self>,
+    ) {
+        match field {
+            "shortcut" => {
+                self.settings.ctrl_enter_send = value != "button";
+                self.settings.chat.send_shortcut = match value {
+                    "button" => None,
+                    "enter" => Some(SendShortcut::Enter),
+                    _ => Some(SendShortcut::CtrlEnter),
+                };
+                self.composer
+                    .update(cx, |s, cx| s.set_submit_on_enter(value == "enter", cx));
+            }
+            "behavior" => {
+                self.settings.chat.send_behavior = match value {
+                    "interrupt" => SendBehavior::Interrupt,
+                    "steer" => SendBehavior::Steer,
+                    _ => SendBehavior::Queue,
+                }
+            }
+            "display" => {
+                self.settings.chat.display = match value {
+                    "full" => ChatDisplay::Full,
+                    "turns" => ChatDisplay::CollapseTurns,
+                    _ => ChatDisplay::CollapseToolCalls,
+                };
+                self.detail_overrides.clear();
+                self.expanded_turns.clear();
+                self.refresh_chat_layout(cx);
+            }
+            _ => return,
+        }
+        self.save_appearance(cx);
+    }
+    pub(super) fn outline_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.settings.chat.outline || self.active_draft().is_some() {
+            return;
+        }
+        if let Some((agent, seq)) = self.outline_jump.clone() {
+            if agent != self.state.active_agent || !self.state.connected {
+                self.outline_jump = None;
+            } else if let Some(index) = self
+                .state
+                .timeline
+                .entries
+                .iter()
+                .position(|e| e.seq_start == seq && text(&e.item, "type") == "user_message")
+            {
+                self.outline_jump = None;
+                self.list.scroll_to(ListOffset {
+                    item_ix: index,
+                    offset_in_item: px(0.),
+                });
+                window.refresh();
+            } else if !self.state.busy {
+                if self.state.timeline.has_older {
+                    self.dispatch(Command::Older, cx);
+                } else {
+                    self.outline_jump = None;
+                    self.local_error = "所选提示词已不在当前历史中，请刷新会话后重试。".into();
+                }
+            }
+        }
+        let latest = self
+            .state
+            .timeline
+            .entries
+            .iter()
+            .rev()
+            .find(|e| text(&e.item, "type") == "user_message")
+            .map(|e| e.seq_start)
+            .unwrap_or(0);
+        let key = (
+            self.state.active_agent.clone(),
+            self.state.timeline.epoch.clone(),
+            latest,
+        );
+        if self.state.ready
+            && !self.state.busy
+            && self.state.can_outline
+            && !key.0.is_empty()
+            && !key.1.is_empty()
+            && self.outline_requested.as_ref() != Some(&key)
+        {
+            self.outline_requested = Some(key);
+            self.dispatch(Command::Outline, cx);
+        }
+    }
+    pub(super) fn outline_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        if !self.settings.chat.outline {
+            return div().into_any_element();
+        }
+        let mut prompts: Vec<(u64, String)> = if self.state.outline["agentId"]
+            == self.state.active_agent
+            && self.state.outline["epoch"] == self.state.timeline.epoch
+        {
+            self.state.outline["prompts"]
+                .as_array()
+                .map(|ps| {
+                    ps.iter()
+                        .filter_map(|p| Some((p["seq"].as_u64()?, text(p, "preview").to_string())))
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            self.state
+                .timeline
+                .entries
+                .iter()
+                .filter(|e| text(&e.item, "type") == "user_message")
+                .map(|e| (e.seq_start, e.body()))
+                .collect()
+        };
+        if prompts.len() < 2 {
+            return div().into_any_element();
+        }
+        let top = self.list.logical_scroll_top().item_ix;
+        let seq = self
+            .state
+            .timeline
+            .entries
+            .get(top)
+            .map(|e| e.seq_start)
+            .unwrap_or(u64::MAX);
+        let active = prompts.iter().rposition(|(s, _)| *s <= seq);
+        let mut rail = div()
+            .id("chat-outline")
+            .w(px(28.))
+            .max_h(px(420.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_1();
+        for (i, (seq, preview)) in prompts.drain(..).enumerate() {
+            let label = format!("跳转提示词 {}", i + 1);
+            rail = rail.child(
+                Button::new(("outline-prompt", i))
+                    .ghost()
+                    .size(px(24.))
+                    .accessibility_label(label)
+                    .tooltip(preview)
+                    .child(
+                        div()
+                            .w(px(if active == Some(i) { 14. } else { 8. }))
+                            .h(px(2.))
+                            .bg(rgb(if active == Some(i) { TEXT } else { MUTED })),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.outline_jump = Some((this.state.active_agent.clone(), seq));
+                        this.outline_tick(window, cx);
+                        cx.notify();
+                    })),
+            );
+        }
+        div()
+            .absolute()
+            .left(px(6.))
+            .top(px(54.))
+            .child(rail)
+            .into_any_element()
+    }
+    pub(super) fn turn_summary(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some((key, steps, tools)) = self.folded_turns.summaries.get(&index) else {
+            return div().into_any_element();
+        };
+        let key = key.clone();
+        let open = self.expanded_turns.contains(&key);
+        div()
+            .mt_2()
+            .child(
+                Button::new(("turn-summary", index))
+                    .ghost()
+                    .small()
+                    .icon(if open {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .label(format!("工作过程 · {steps} 步 · {tools} 次工具调用"))
+                    .accessibility_label(if open {
+                        "收起工作过程"
+                    } else {
+                        "展开工作过程"
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.expanded_turns.remove(&key) {
+                            this.expanded_turns.insert(key.clone());
+                        }
+                        this.refresh_chat_layout(cx);
+                    })),
+            )
+            .into_any_element()
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::{details_open, fold_turns, key_action};
+    use crate::config::{ChatDisplay, ChatSettings, SendShortcut, Settings};
+    use paseo_native_client::controller::SendBehavior;
+    use paseo_native_protocol::{TimelineEntry, json};
+    use std::{collections::HashSet, sync::Arc};
+    fn entries(kinds: &[(&str, &str)]) -> Vec<Arc<TimelineEntry>> {
+        kinds
+            .iter()
+            .enumerate()
+            .map(|(i, (kind, turn))| {
+                Arc::new(TimelineEntry {
+                    item: json!({"type":kind,"messageId":i.to_string()}),
+                    seq_start: i as u64,
+                    seq_end: i as u64,
+                    timestamp: String::new(),
+                    turn_id: Some((*turn).into()),
+                })
+            })
+            .collect()
+    }
+    #[test]
+    fn folds_only_completed_whole_turns_and_keeps_last_reply_and_steering() {
+        let entries = entries(&[
+            ("user_message", "a"),
+            ("reasoning", "a"),
+            ("user_message", "a"),
+            ("tool_call", "a"),
+            ("assistant_message", "a"),
+            ("user_message", "b"),
+            ("tool_call", "b"),
+            ("assistant_message", "b"),
+        ]);
+        let folded = fold_turns(&entries, true, &HashSet::new());
+        assert_eq!(folded.hidden, HashSet::from([1, 3]));
+        assert!(folded.summaries.contains_key(&0));
+        assert!(!folded.summaries.contains_key(&5));
+        let opened = fold_turns(&entries, true, &HashSet::from([entries[0].key()]));
+        assert!(opened.hidden.is_empty());
+        assert!(
+            fold_turns(&entries[1..], false, &HashSet::new())
+                .hidden
+                .iter()
+                .all(|i| *i >= 4)
+        );
+    }
+    #[test]
+    fn shortcuts_match_web_and_preserve_shift_newline_and_legacy_disable() {
+        let mut s = Settings::default();
+        assert_eq!(key_action(&s, false, false, false, true), None);
+        assert_eq!(
+            key_action(&s, true, false, false, true),
+            Some(SendBehavior::Queue)
+        );
+        s.chat.send_shortcut = Some(SendShortcut::Enter);
+        assert_eq!(
+            key_action(&s, false, false, false, true),
+            Some(SendBehavior::Queue)
+        );
+        assert_eq!(
+            key_action(&s, true, false, false, true),
+            Some(SendBehavior::Interrupt)
+        );
+        s.chat.send_behavior = SendBehavior::Steer;
+        assert_eq!(
+            key_action(&s, true, false, false, true),
+            Some(SendBehavior::Queue)
+        );
+        assert_eq!(key_action(&s, false, true, false, true), None);
+        assert_eq!(key_action(&s, false, false, true, true), None);
+        s.chat.send_shortcut = None;
+        s.ctrl_enter_send = false;
+        assert_eq!(key_action(&s, true, false, false, true), None);
+    }
+    #[test]
+    fn reasoning_preference_is_independent_of_tool_defaults_and_manual_override() {
+        let mut s = ChatSettings::default();
+        assert!(!details_open("reasoning", &s, None));
+        s.display = ChatDisplay::Full;
+        assert!(details_open("tool_call", &s, None));
+        assert!(!details_open("reasoning", &s, None));
+        s.auto_expand_reasoning = true;
+        assert!(details_open("reasoning", &s, None));
+        assert!(!details_open("reasoning", &s, Some(false)));
+        s.display = ChatDisplay::CollapseToolCalls;
+        assert!(details_open("tool_call", &s, Some(true)));
+    }
+}

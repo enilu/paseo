@@ -1,0 +1,1936 @@
+use crate::config::Settings;
+use crate::theme::*;
+use gpui_kit::component::{
+    button::{Button, ButtonVariants},
+    checkbox::Checkbox,
+    input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    select::{SearchableVec, Select, SelectEvent, SelectState},
+    slider::{Slider, SliderEvent, SliderState, SliderValue},
+    text::{TextView, TextViewState},
+    *,
+};
+use gpui_kit::component::{
+    dialog::DialogId,
+    menu::{DropdownMenu, PopupMenuItem},
+};
+use gpui_kit::{prelude::FluentBuilder as _, *};
+use paseo_native_client::{Command, ConnectionConfig, Snapshot, Worker};
+use paseo_native_protocol::{Value, json, text};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
+mod choices;
+mod chrome;
+mod draft_state;
+mod fork_drafts_ui;
+mod forks;
+use choices::Choice;
+mod composer_action;
+mod composer_controls;
+mod composer_images;
+mod conversation;
+mod density;
+mod navigation;
+mod pinned_order;
+mod sidebar;
+mod sidebar_actions;
+mod transcript;
+use chrome::DialogKind;
+mod chat_preferences;
+mod history_view;
+mod settings;
+use conversation::{draft_key, load_drafts, share_base_for};
+use settings::SettingsSection;
+
+type Picker = Entity<SelectState<SearchableVec<Choice>>>;
+struct Question {
+    data: Value,
+    selected: HashSet<usize>,
+    other: Entity<InputState>,
+}
+struct QuestionForm {
+    id: String,
+    questions: Vec<Question>,
+}
+pub struct Desktop {
+    runtime: Arc<tokio::runtime::Runtime>,
+    settings: Settings,
+    endpoint: Entity<InputState>,
+    password: Entity<InputState>,
+    composer: Entity<TextareaState>,
+    workspace: Picker,
+    new_workspace: Picker,
+    provider: Picker,
+    model: Picker,
+    mode: Picker,
+    thinking: Picker,
+    current_model: Picker,
+    current_mode: Picker,
+    current_thinking: Picker,
+    toolbar_model: Picker,
+    toolbar_mode: Picker,
+    toolbar_thinking: Picker,
+    chat_shortcut: Picker,
+    chat_behavior: Picker,
+    chat_display: Picker,
+    detail_overrides: HashMap<String, bool>,
+    expanded_turns: HashSet<String>,
+    folded_turns: chat_preferences::FoldedTurns,
+    outline_requested: Option<(String, String, u64)>,
+    outline_jump: Option<(String, u64)>,
+    outline_viewport_start: usize,
+    reply_timings: HashMap<String, transcript::Timing>,
+    search: Entity<InputState>,
+    rename: Entity<InputState>,
+    show_archived: bool,
+    projects_open: HashSet<String>,
+    new_workspace_hint: Option<String>,
+    open_tabs: Vec<String>,
+    pending_fork: Option<fork_drafts_ui::PendingFork>,
+    fork_drafts: Vec<draft_state::ForkDraft>,
+    active_fork_draft: Option<String>,
+    draft_submitting: Option<String>,
+    draft_restore_pending: bool,
+    fork_menu: Option<String>,
+    fork_prepare_task: Option<Task<()>>,
+    fork_branch: Entity<InputState>,
+    workspace_path: Entity<InputState>,
+    project_path: Entity<InputState>,
+    project_access: Entity<InputState>,
+    adding_project: bool,
+    search_visible: bool,
+    sidebar_visible: bool,
+    sidebar_name: Entity<InputState>,
+    sidebar_rename: Option<sidebar_actions::RenameState>,
+    sidebar_menu_open: Option<String>,
+    sidebar_menu_generation: u64,
+    sidebar_scroll: UniformListScrollHandle,
+    pinned_drop_target: Option<(String, bool)>,
+    pinned_drag_bounds: Option<Bounds<Pixels>>,
+    pinned_scroll_task: Option<Task<()>>,
+    sidebar_archive_target: Option<Value>,
+    sidebar_archive_pending: bool,
+    active_dialog: Option<(DialogId, DialogKind)>,
+    creating: bool,
+    notice: String,
+    credential_endpoint: String,
+    connected_password: Option<String>,
+    draft_task: Option<Task<()>>,
+    state: Snapshot,
+    worker: Option<Worker>,
+    observer: Option<Task<()>>,
+    connection_generation: u64,
+    _subscriptions: Vec<Subscription>,
+    list: ListState,
+    history_views: history_view::HistoryViews,
+    markdown: HashMap<String, (String, Entity<TextViewState>)>,
+    questions: Vec<QuestionForm>,
+    responding: HashSet<String>,
+    pending_send: Option<(String, String, String)>,
+    pending_stop: Option<(String, u64)>,
+    drafts: HashMap<String, String>,
+    images: HashMap<String, Vec<paseo_native_client::images::ComposerImage>>,
+    image_processing: Option<String>,
+    image_task: Option<Task<()>>,
+    settings_page: bool,
+    settings_section: SettingsSection,
+    local_error: String,
+    stress: bool,
+    temporary_connection: bool,
+
+    share_base: Entity<InputState>,
+    share_link: Entity<InputState>,
+    allow_collaboration: bool,
+    background_slider: Entity<SliderState>,
+    wallpaper_slider: Entity<SliderState>,
+    wallpaper: Option<std::path::PathBuf>,
+    appearance_busy: bool,
+    wallpaper_task: Option<Task<()>>,
+}
+fn picker(window: &mut Window, cx: &mut Context<Desktop>) -> Picker {
+    cx.new(|cx| {
+        SelectState::new(SearchableVec::new(Vec::<Choice>::new()), None, window, cx)
+            .searchable(true)
+    })
+}
+fn chosen(picker: &Picker, cx: &App) -> String {
+    picker
+        .read(cx)
+        .selected_value()
+        .cloned()
+        .unwrap_or_default()
+}
+fn workspace_label(w: &Value) -> String {
+    let name = text(w, "name");
+    let project = text(w, "projectDisplayName");
+    let path = text(w, "workspaceDirectory");
+    format!(
+        "{} · {} · {}",
+        project,
+        if name.is_empty() { "工作区" } else { name },
+        path
+    )
+}
+impl Desktop {
+    pub fn new(
+        runtime: Arc<tokio::runtime::Runtime>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (mut settings, mut error) = match Settings::load() {
+            Ok(s) => (s, String::new()),
+            Err(e) => (Settings::default(), e.to_string()),
+        };
+        let args = std::env::args().collect::<Vec<_>>();
+        let preview = args.iter().any(|a| a == "--preview");
+        if preview {
+            settings = Settings::default();
+            error.clear();
+        }
+        let temporary_endpoint = args
+            .iter()
+            .position(|a| a == "--endpoint")
+            .and_then(|i| args.get(i + 1))
+            .cloned();
+        if let Some(endpoint) = &temporary_endpoint {
+            settings.endpoint = endpoint.clone();
+        }
+        let password = match if preview {
+            Ok(String::new())
+        } else {
+            settings.password()
+        } {
+            Ok(p) => p,
+            Err(e) => {
+                error = e.to_string();
+                String::new()
+            }
+        };
+        let endpoint =
+            cx.new(|cx| InputState::new(window, cx).placeholder("ws://127.0.0.1:6768/ws"));
+        endpoint.update(cx, |s, cx| {
+            s.set_value(settings.endpoint.clone(), window, cx)
+        });
+        let password_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("daemon 密码（可留空）")
+        });
+        password_input.update(cx, |s, cx| s.set_value(password, window, cx));
+        let composer = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .submit_on_enter(
+                    settings.send_shortcut() == Some(crate::config::SendShortcut::Enter),
+                )
+                .auto_grow(2, 7)
+                .placeholder("描述你的任务，或继续这段对话…")
+        });
+        let fork_branch = cx.new(|cx| InputState::new(window, cx).placeholder("留空由主机生成"));
+        let workspace_path =
+            cx.new(|cx| InputState::new(window, cx).placeholder("输入 daemon 所在主机的已有目录"));
+        let sidebar_name = cx.new(|cx| InputState::new(window, cx).placeholder("会话名称"));
+        let project_path =
+            cx.new(|cx| InputState::new(window, cx).placeholder("输入主机上的已有项目目录"));
+        let project_access = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("项目要求时填写")
+                .masked(true)
+        });
+        let workspace = picker(window, cx);
+        let new_workspace = picker(window, cx);
+        let share_base =
+            cx.new(|cx| InputState::new(window, cx).placeholder("https://分享服务地址"));
+        if let Ok(base) = share_base_for(&settings) {
+            share_base.update(cx, |s, cx| s.set_value(base, window, cx));
+        }
+        let share_link = cx.new(|cx| InputState::new(window, cx));
+        let provider = picker(window, cx);
+        let model = picker(window, cx);
+        let mode = picker(window, cx);
+        let thinking = picker(window, cx);
+        let current_model = picker(window, cx);
+        let current_mode = picker(window, cx);
+        let current_thinking = picker(window, cx);
+        let chat_shortcut = chat_preferences::settings_picker(
+            &[
+                ("ctrl-enter", "Ctrl+Enter"),
+                ("enter", "Enter"),
+                ("button", "仅按钮（旧设置）"),
+            ],
+            match settings.send_shortcut() {
+                Some(crate::config::SendShortcut::Enter) => "enter",
+                Some(_) => "ctrl-enter",
+                None => "button",
+            },
+            window,
+            cx,
+        );
+        let chat_behavior = chat_preferences::settings_picker(
+            &[("queue", "排队"), ("steer", "引导"), ("interrupt", "中断")],
+            match settings.chat.send_behavior {
+                paseo_native_client::controller::SendBehavior::Queue => "queue",
+                paseo_native_client::controller::SendBehavior::Steer => "steer",
+                _ => "interrupt",
+            },
+            window,
+            cx,
+        );
+        let chat_display = chat_preferences::settings_picker(
+            &[
+                ("full", "完整"),
+                ("tools", "折叠工具调用"),
+                ("turns", "折叠轮次"),
+            ],
+            match settings.chat.display {
+                crate::config::ChatDisplay::Full => "full",
+                crate::config::ChatDisplay::CollapseTurns => "turns",
+                _ => "tools",
+            },
+            window,
+            cx,
+        );
+        let toolbar_model = picker(window, cx);
+        let toolbar_mode = cx
+            .new(|cx| SelectState::new(SearchableVec::new(Vec::<Choice>::new()), None, window, cx));
+        let toolbar_thinking = cx
+            .new(|cx| SelectState::new(SearchableVec::new(Vec::<Choice>::new()), None, window, cx));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索项目或会话…"));
+        let rename = cx.new(|cx| InputState::new(window, cx).placeholder("会话名称"));
+        let background_slider = cx.new(|cx| {
+            let mut state = SliderState::new().min(0.).max(100.).step(1.);
+            state.set_value(settings.appearance.background_opacity * 100., window, cx);
+            state
+        });
+        let wallpaper_slider = cx.new(|cx| {
+            let mut state = SliderState::new().min(0.).max(100.).step(1.);
+            state.set_value(settings.appearance.wallpaper_opacity * 100., window, cx);
+            state
+        });
+        let wallpaper = settings
+            .appearance
+            .wallpaper
+            .clone()
+            .filter(|path| path.is_file());
+        if settings.appearance.wallpaper.is_some() && wallpaper.is_none() {
+            error = "已保存的壁纸文件不存在，请重新选择壁纸。".into();
+        }
+        let mut subscriptions = vec![
+            cx.on_release(|this, cx| this.save_drafts(cx)),
+            cx.subscribe_in(
+                &endpoint,
+                window,
+                |this, _, event: &InputEvent, window, cx| {
+                    if !matches!(event, InputEvent::Change) {
+                        return;
+                    }
+                    let endpoint = this.endpoint.read(cx).value().trim().to_string();
+                    if endpoint == this.credential_endpoint {
+                        return;
+                    }
+                    this.credential_endpoint = endpoint.clone();
+                    let settings = Settings {
+                        endpoint,
+                        ..this.settings.clone()
+                    };
+                    let password = if paseo_native_client::transport::validate_endpoint(
+                        &settings.endpoint,
+                        false,
+                    )
+                    .is_ok()
+                    {
+                        settings.password().unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
+                    this.password
+                        .update(cx, |s, cx| s.set_value(password, window, cx));
+                    cx.notify();
+                },
+            ),
+            cx.subscribe_in(
+                &composer,
+                window,
+                |this, _, event: &InputEvent, window, cx| {
+                    if let InputEvent::PressEnter { secondary, shift } = event {
+                        if !this.composer.read(cx).is_composing()
+                            && let Some(behavior) = chat_preferences::key_action(
+                                &this.settings,
+                                *secondary,
+                                *shift,
+                                false,
+                                transcript::is_active(&this.state),
+                            )
+                        {
+                            this.send_with_behavior(behavior, window, cx);
+                        }
+                        return;
+                    }
+                    if !matches!(event, InputEvent::Change) {
+                        return;
+                    }
+                    cx.notify();
+                    this.draft_task = Some(cx.spawn_in(window, async move |this, cx| {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(500))
+                            .await;
+                        let _ = this.update_in(cx, |this, _, cx| this.save_drafts(cx));
+                    }));
+                },
+            ),
+            cx.subscribe_in(&search, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
+            cx.subscribe_in(
+                &model,
+                window,
+                |this, _, _: &SelectEvent<SearchableVec<Choice>>, window, cx| {
+                    this.update_thinking(false, window, cx)
+                },
+            ),
+            cx.subscribe_in(
+                &current_model,
+                window,
+                |this, _, _: &SelectEvent<SearchableVec<Choice>>, window, cx| {
+                    this.update_thinking(true, window, cx)
+                },
+            ),
+            cx.subscribe_in(
+                &background_slider,
+                window,
+                |this, _, event: &SliderEvent, _, cx| {
+                    let (SliderEvent::Change(SliderValue::Single(value))
+                    | SliderEvent::Release(SliderValue::Single(value))) = event
+                    else {
+                        return;
+                    };
+                    this.settings.appearance.background_opacity = *value / 100.;
+                    if matches!(event, SliderEvent::Release(_)) {
+                        this.save_appearance(cx);
+                    }
+                    cx.notify();
+                },
+            ),
+            cx.subscribe_in(
+                &wallpaper_slider,
+                window,
+                |this, _, event: &SliderEvent, _, cx| {
+                    let (SliderEvent::Change(SliderValue::Single(value))
+                    | SliderEvent::Release(SliderValue::Single(value))) = event
+                    else {
+                        return;
+                    };
+                    this.settings.appearance.wallpaper_opacity = *value / 100.;
+                    if matches!(event, SliderEvent::Release(_)) {
+                        this.save_appearance(cx);
+                    }
+                    cx.notify();
+                },
+            ),
+            cx.subscribe_in(
+                &workspace,
+                window,
+                |_, _, _: &SelectEvent<SearchableVec<Choice>>, _, cx| cx.notify(),
+            ),
+            cx.subscribe_in(
+                &new_workspace,
+                window,
+                |this, _, _: &SelectEvent<SearchableVec<Choice>>, window, cx| {
+                    let selected = chosen(&this.new_workspace, cx);
+                    if let Some(w) = this
+                        .state
+                        .workspaces
+                        .iter()
+                        .find(|w| workspace_label(w) == selected)
+                    {
+                        this.dispatch(
+                            Command::Providers(text(w, "workspaceDirectory").to_string()),
+                            cx,
+                        );
+                    }
+                    window.refresh();
+                    cx.notify();
+                },
+            ),
+            cx.subscribe_in(
+                &provider,
+                window,
+                |this, _, _: &SelectEvent<SearchableVec<Choice>>, window, cx| {
+                    if this.active_draft().is_some() {
+                        let value = chosen(&this.provider, cx);
+                        this.change_draft_provider(value, window, cx);
+                        return;
+                    }
+                    this.update_models(window, cx);
+                    cx.notify();
+                },
+            ),
+        ];
+        for control in [
+            &provider,
+            &model,
+            &mode,
+            &thinking,
+            &current_model,
+            &current_mode,
+            &current_thinking,
+        ] {
+            subscriptions.push(cx.subscribe_in(
+                control,
+                window,
+                |_, _, _: &SelectEvent<SearchableVec<Choice>>, window, cx| {
+                    window.refresh();
+                    cx.notify();
+                },
+            ));
+        }
+        for (control, field) in [
+            (&toolbar_model, "model"),
+            (&toolbar_mode, "mode"),
+            (&toolbar_thinking, "thinking"),
+        ] {
+            subscriptions.push(cx.subscribe_in(
+                control,
+                window,
+                move |this, _, event: &SelectEvent<SearchableVec<Choice>>, window, cx| {
+                    let SelectEvent::Confirm(value) = event;
+                    this.apply_toolbar_choice(field, value.clone().unwrap_or_default(), window, cx);
+                },
+            ));
+        }
+        subscriptions.push(cx.subscribe_in(
+            &sidebar_name,
+            window,
+            |this, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.commit_sidebar_rename(cx);
+                }
+            },
+        ));
+        for (input, branch) in [(&workspace_path, false), (&fork_branch, true)] {
+            subscriptions.push(cx.subscribe_in(
+                input,
+                window,
+                move |this, _, event: &InputEvent, _, cx| {
+                    if !matches!(event, InputEvent::Change) {
+                        return;
+                    }
+                    let value = if branch {
+                        this.fork_branch.read(cx).value().to_string()
+                    } else {
+                        this.workspace_path.read(cx).value().to_string()
+                    };
+                    if let Some(d) = this.active_draft_mut() {
+                        if branch {
+                            d.branch = value;
+                        } else if d.path != value {
+                            d.path = value;
+                            d.worktree = false;
+                        }
+                    }
+                    this.persist_fork_drafts();
+                    cx.notify();
+                },
+            ));
+        }
+        for (control, field) in [
+            (&chat_shortcut, "shortcut"),
+            (&chat_behavior, "behavior"),
+            (&chat_display, "display"),
+        ] {
+            subscriptions.push(cx.subscribe_in(
+                control,
+                window,
+                move |this, _, event: &SelectEvent<SearchableVec<Choice>>, _, cx| {
+                    let SelectEvent::Confirm(Some(value)) = event else {
+                        return;
+                    };
+                    this.chat_setting_changed(field, value, cx);
+                },
+            ));
+        }
+        let list = history_view::list_state(cx);
+        let mut this = Self {
+            runtime,
+            credential_endpoint: settings.endpoint.clone(),
+            connected_password: None,
+            open_tabs: settings.host().open_tabs,
+            settings,
+            fork_branch,
+            workspace_path,
+            sidebar_name,
+            sidebar_rename: None,
+            sidebar_menu_open: None,
+            sidebar_menu_generation: 0,
+            sidebar_scroll: UniformListScrollHandle::default(),
+            pinned_drop_target: None,
+            pinned_drag_bounds: None,
+            pinned_scroll_task: None,
+            sidebar_archive_target: None,
+            sidebar_archive_pending: false,
+            project_path,
+            project_access,
+            adding_project: false,
+            search_visible: false,
+            sidebar_visible: true,
+            pending_fork: None,
+            fork_drafts: if preview || temporary_endpoint.is_some() {
+                Vec::new()
+            } else {
+                draft_state::load()
+            },
+            active_fork_draft: None,
+            draft_submitting: None,
+            draft_restore_pending: false,
+            fork_menu: None,
+            fork_prepare_task: None,
+            endpoint,
+            password: password_input,
+            composer,
+            workspace,
+            new_workspace,
+            provider,
+            model,
+            mode,
+            thinking,
+            current_model,
+            current_mode,
+            current_thinking,
+            toolbar_model,
+            toolbar_mode,
+            toolbar_thinking,
+            chat_shortcut,
+            chat_behavior,
+            chat_display,
+            detail_overrides: HashMap::new(),
+            expanded_turns: HashSet::new(),
+            folded_turns: Default::default(),
+            outline_requested: None,
+            outline_jump: None,
+            outline_viewport_start: usize::MAX,
+            reply_timings: HashMap::new(),
+            search,
+            rename,
+            show_archived: false,
+            projects_open: HashSet::new(),
+            new_workspace_hint: None,
+            active_dialog: None,
+            creating: false,
+            notice: String::new(),
+            draft_task: None,
+            state: Snapshot::default(),
+            worker: None,
+            observer: None,
+            connection_generation: 0,
+            _subscriptions: subscriptions,
+            list,
+            history_views: Default::default(),
+            markdown: HashMap::new(),
+            questions: Vec::new(),
+            responding: HashSet::new(),
+            pending_send: None,
+            pending_stop: None,
+            images: if preview || temporary_endpoint.is_some() {
+                HashMap::new()
+            } else {
+                composer_images::load()
+            },
+            image_processing: None,
+            image_task: None,
+            drafts: if preview || temporary_endpoint.is_some() {
+                HashMap::new()
+            } else {
+                load_drafts()
+            },
+            settings_page: true,
+            settings_section: SettingsSection::Connection,
+            local_error: error,
+            stress: false,
+            temporary_connection: temporary_endpoint.is_some() || preview,
+
+            share_base,
+            share_link,
+            allow_collaboration: false,
+            background_slider,
+            wallpaper_slider,
+            wallpaper,
+            appearance_busy: false,
+            wallpaper_task: None,
+        };
+        this.apply_window_background(window);
+        if preview {
+            this.load_preview(window, cx);
+        } else if std::env::args().any(|a| a == "--stress") {
+            this.load_stress(cx);
+        } else if this.temporary_connection || this.settings.auto_connect {
+            this.settings_page = false;
+            this.connect(window, cx);
+        } // Offline UI benchmark, no daemon involved.
+        this
+    }
+    fn apply_window_background(&self, window: &mut Window) {
+        window.set_background_appearance(if self.settings.appearance.transparent_window {
+            WindowBackgroundAppearance::Transparent
+        } else {
+            WindowBackgroundAppearance::Opaque
+        });
+    }
+    fn save_appearance(&mut self, cx: &mut Context<Self>) -> bool {
+        self.settings.appearance.normalize();
+        if self.temporary_connection {
+            cx.notify();
+            return false;
+        }
+        match self.settings.save() {
+            Ok(()) => {
+                self.local_error.clear();
+                self.notice = "设置已保存".into();
+                cx.notify();
+                true
+            }
+            Err(error) => {
+                self.local_error = format!("外观已预览，但保存失败：{error}");
+                cx.notify();
+                false
+            }
+        }
+    }
+    fn choose_wallpaper(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let directory = match Settings::wallpaper_dir() {
+            Ok(path) => path,
+            Err(error) => {
+                self.local_error = error.to_string();
+                cx.notify();
+                return;
+            }
+        };
+        self.appearance_busy = true;
+        self.local_error.clear();
+        cx.notify();
+        let prompt = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("选择壁纸（PNG、JPEG、WebP，最大 20 MB）".into()),
+        });
+        self.wallpaper_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let source = match prompt.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                Ok(Ok(None)) => None,
+                _ => {
+                    let _ = this.update_in(cx, |this, _, cx| {
+                        this.appearance_busy = false;
+                        this.local_error = "无法打开壁纸选择窗口".into();
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            let Some(source) = source else {
+                let _ = this.update_in(cx, |this, _, cx| {
+                    this.appearance_busy = false;
+                    cx.notify();
+                });
+                return;
+            };
+            let assets = directory.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    paseo_native_client::appearance::import_wallpaper(&source, &assets)
+                })
+                .await;
+            let _ = this.update_in(cx, move |this, _, cx| {
+                this.appearance_busy = false;
+                match result {
+                    Ok(path) => {
+                        let old = this.settings.appearance.wallpaper.replace(path.clone());
+                        this.wallpaper = Some(path);
+                        if this.save_appearance(cx)
+                            && let Some(old) = old
+                        {
+                            paseo_native_client::appearance::remove_managed_wallpaper(
+                                &old, &directory,
+                            );
+                        }
+                    }
+                    Err(error) => this.local_error = error.to_string(),
+                }
+                cx.notify();
+            });
+        }));
+    }
+    fn remove_wallpaper(&mut self, cx: &mut Context<Self>) {
+        let old = self.settings.appearance.wallpaper.take();
+        self.wallpaper = None;
+        if self.save_appearance(cx)
+            && let (Some(path), Ok(directory)) = (old, Settings::wallpaper_dir())
+        {
+            paseo_native_client::appearance::remove_managed_wallpaper(&path, &directory);
+        }
+        cx.notify();
+    }
+    fn reset_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let old = self.settings.appearance.wallpaper.clone();
+        self.settings.appearance = Default::default();
+        self.wallpaper = None;
+        self.background_slider
+            .update(cx, |s, cx| s.set_value(75., window, cx));
+        self.wallpaper_slider
+            .update(cx, |s, cx| s.set_value(100., window, cx));
+        self.apply_window_background(window);
+        if self.save_appearance(cx)
+            && let (Some(path), Ok(directory)) = (old, Settings::wallpaper_dir())
+        {
+            paseo_native_client::appearance::remove_managed_wallpaper(&path, &directory);
+        }
+        cx.notify();
+    }
+    fn appearance_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let mut top = div().flex().flex_wrap().items_center().gap_4().py_4();
+        if let Some(path) = &self.wallpaper {
+            top = top.child(
+                div()
+                    .id("wallpaper-thumbnail")
+                    .w(px(184.))
+                    .h(px(104.))
+                    .flex_none()
+                    .relative()
+                    .overflow_hidden()
+                    .rounded_md()
+                    .bg(rgb(PAGE))
+                    .child(
+                        img(path.clone())
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .object_fit(ObjectFit::Cover),
+                    ),
+            );
+        }
+        top = top.child(
+            div()
+                .flex_1()
+                .min_w(px(220.))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(gpui_kit::component::label::Label::new(
+                    if self.wallpaper.is_some() {
+                        "已启用背景图片"
+                    } else {
+                        "自定义背景"
+                    },
+                ))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(MUTED))
+                        .child("支持 20 MB 以内的 PNG、JPEG 或 WebP，图片仅保存在当前设备。"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            Button::new("choose-wallpaper")
+                                .label(if self.appearance_busy {
+                                    "正在读取…"
+                                } else if self.wallpaper.is_some() {
+                                    "更换图片"
+                                } else {
+                                    "选择图片"
+                                })
+                                .disabled(self.appearance_busy)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.choose_wallpaper(window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("remove-wallpaper")
+                                .label("移除")
+                                .ghost()
+                                .disabled(self.wallpaper.is_none() || self.appearance_busy)
+                                .on_click(cx.listener(|this, _, _, cx| this.remove_wallpaper(cx))),
+                        ),
+                ),
+        );
+        let panel = div()
+            .px_4()
+            .rounded_lg()
+            .bg(rgb(SURFACE).alpha(0.94))
+            .border_1()
+            .border_color(rgb(BORDER).alpha(0.75))
+            .flex()
+            .flex_col()
+            .child(top);
+        panel
+            .child(settings::setting_row(
+                "窗口透明",
+                "透出 Windows 桌面，文字保持清晰。",
+                Checkbox::new("desktop-transparency")
+                    .accessibility_label("窗口透明，透出桌面")
+                    .label("启用")
+                    .checked(self.settings.appearance.transparent_window)
+                    .on_click(cx.listener(|this, value: &bool, window, cx| {
+                        this.settings.appearance.transparent_window = *value;
+                        this.apply_window_background(window);
+                        this.save_appearance(cx);
+                    })),
+            ))
+            .child(settings::setting_row(
+                "背景遮罩",
+                &format!(
+                    "不透明度 {:.0}% · 数值越低，背景越清晰。",
+                    self.settings.appearance.background_opacity * 100.
+                ),
+                Slider::new(&self.background_slider).w(px(220.)).disabled(
+                    self.wallpaper.is_none() && !self.settings.appearance.transparent_window,
+                ),
+            ))
+            .child(settings::setting_row(
+                "壁纸强度",
+                &format!(
+                    "不透明度 {:.0}%",
+                    self.settings.appearance.wallpaper_opacity * 100.
+                ),
+                Slider::new(&self.wallpaper_slider)
+                    .w(px(220.))
+                    .disabled(self.wallpaper.is_none()),
+            ))
+            .child(
+                div()
+                    .pt_5()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child("支持 PNG、JPEG、WebP，最大 20 MB。图片仅保存在本机。"),
+                    )
+                    .child(
+                        Button::new("reset-appearance")
+                            .label("恢复默认")
+                            .ghost()
+                            .disabled(self.appearance_busy)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.reset_appearance(window, cx)
+                                }),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+    fn dispatch(&mut self, command: Command, cx: &mut Context<Self>) {
+        if matches!(command, Command::Open(_) | Command::CloseView)
+            && self.active_fork_draft.is_some()
+        {
+            self.stash_fork_editor(cx);
+            self.active_fork_draft = None;
+            self.draft_restore_pending = true;
+            self.persist_fork_drafts();
+        }
+        let priority = matches!(command, Command::Stop(_) | Command::Permission { .. });
+        let sharing = matches!(command, Command::Share { .. });
+        let cancel_share = matches!(command, Command::CancelShare);
+        let background_read = matches!(command, Command::Outline | Command::Providers(_));
+        if let Command::Open(id) = command {
+            if !self.state.ready || (self.state.busy && !self.state.view_loading) {
+                return;
+            }
+            if let Some(worker) = &self.worker {
+                worker.views.send_replace(Some(id));
+                self.state.busy = true;
+                self.state.view_loading = true;
+                self.local_error.clear();
+            }
+            cx.notify();
+            return;
+        }
+        if !self.state.ready
+            || (!priority && !cancel_share && !background_read && self.state.busy)
+            || (sharing && self.state.share_busy)
+        {
+            return;
+        }
+        if let Some(worker) = &self.worker {
+            let sender = if priority {
+                &worker.priority
+            } else {
+                &worker.commands
+            };
+            if let Err(e) = sender.try_send(command) {
+                self.local_error = format!("操作未发送：{e}");
+            } else {
+                if sharing {
+                    self.state.share_busy = true;
+                } else if !priority && !cancel_share && !background_read {
+                    self.state.busy = true;
+                }
+                self.local_error.clear();
+            }
+        }
+        cx.notify();
+    }
+    fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let endpoint = self.endpoint.read(cx).value().to_string();
+        let password = self.password.read(cx).value().to_string();
+        self.stash_draft(cx);
+        self.save_drafts(cx);
+        self.active_fork_draft = None;
+        self.pending_fork = None;
+        self.sidebar_rename = None;
+        self.sidebar_menu_open = None;
+        self.pending_stop = None;
+        self.pinned_drop_target = None;
+        self.pinned_drag_bounds = None;
+        self.pinned_scroll_task = None;
+        self.sidebar_scroll = UniformListScrollHandle::default();
+        self.sidebar_archive_target = None;
+        self.sidebar_archive_pending = false;
+        self.fork_menu = None;
+        self.fork_prepare_task = None;
+        self.history_views.clear();
+        self.outline_requested = None;
+        self.outline_jump = None;
+        let mut settings = Settings {
+            endpoint: endpoint.trim().into(),
+            ..self.settings.clone()
+        };
+        if settings.endpoint == self.settings.endpoint {
+            settings.host_mut().share_base = self.share_base.read(cx).value().trim().to_string();
+        }
+        let unchanged = settings.endpoint == self.settings.endpoint
+            && self.worker.is_some()
+            && self.state.ready
+            && self.connected_password.as_deref() == Some(password.as_str());
+        let result = paseo_native_client::transport::validate_endpoint(
+            &settings.endpoint,
+            !password.is_empty(),
+        )
+        .and_then(|_| {
+            if self.temporary_connection {
+                Ok(())
+            } else {
+                settings
+                    .save_password(&password)
+                    .and_then(|_| settings.save())
+            }
+        });
+        if let Err(e) = result {
+            self.local_error = e.to_string();
+            cx.notify();
+            return;
+        }
+        self.settings = settings;
+        if unchanged {
+            self.local_error.clear();
+            cx.notify();
+            return;
+        }
+        self.open_tabs = self.settings.host().open_tabs;
+        self.state.active_agent.clear();
+        self.composer
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.close_surface(window, cx);
+        self.allow_collaboration = false;
+        if let Ok(base) = share_base_for(&self.settings) {
+            self.share_base
+                .update(cx, |s, cx| s.set_value(base, window, cx));
+        }
+        self.connection_generation += 1;
+        self.observer = None;
+        self.worker = None;
+        self.pending_send = None;
+        self.stress = false;
+        self.state = Snapshot::default();
+        self.local_error.clear();
+        self.responding.clear();
+        self.connected_password = Some(password.clone());
+        let worker = paseo_native_client::start(
+            self.runtime.handle(),
+            ConnectionConfig {
+                endpoint: self.settings.endpoint.clone(),
+                client_id: self.settings.client_id.clone(),
+                password,
+                active_agent: self.settings.host().active_agent,
+            },
+        );
+        let mut updates = worker.updates.clone();
+        let generation = self.connection_generation;
+        self.observer = Some(cx.spawn_in(window, async move |this, cx| {
+            while updates.changed().await.is_ok() {
+                let state = updates.borrow_and_update().clone();
+                if this
+                    .update_in(cx, |this, window, cx| {
+                        if generation == this.connection_generation {
+                            this.receive(state, window, cx);
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+        self.worker = Some(worker);
+        cx.notify();
+    }
+    fn receive(&mut self, state: Snapshot, window: &mut Window, cx: &mut Context<Self>) {
+        self.receive_sidebar_actions(&state, window, cx);
+        if self.adding_project
+            && !state.busy
+            && (!state.connected
+                || !state.error.is_empty()
+                || state.added_project != self.state.added_project)
+        {
+            self.adding_project = false;
+            if state.error.is_empty()
+                && let Some(id) = &state.added_project
+            {
+                self.projects_open.insert(id.clone());
+                self.close_surface(window, cx);
+                self.notice = "项目已添加，点击项目右侧 + 开始任务。".into();
+            }
+        }
+        let editor_was_draft = self.active_fork_draft.is_some();
+        let timing_changed = self.state.timeline.revision != state.timeline.revision
+            || transcript::is_active(&self.state) != transcript::is_active(&state);
+        let submitted = state
+            .submitted_draft
+            .as_ref()
+            .filter(|id| self.draft_submitting.as_ref() == Some(*id))
+            .cloned();
+        if let Some(id) = submitted {
+            if let Some(d) = self.fork_drafts.iter().find(|d| d.id == id) {
+                let message = d.message_id.clone();
+                self.sent_images(&draft_key(&self.settings.endpoint, &id), &message);
+            }
+            self.fork_drafts.retain(|d| d.id != id);
+            if self.active_fork_draft.as_ref() == Some(&id) {
+                self.active_fork_draft = None;
+                self.draft_restore_pending = true;
+            }
+            self.draft_submitting = None;
+            self.persist_fork_drafts();
+        } else if self.draft_submitting.is_some()
+            && (!state.connected || (!state.busy && !state.error.is_empty()))
+        {
+            if let Some(id) = self
+                .draft_submitting
+                .as_ref()
+                .filter(|id| state.rejected_draft.as_ref() == Some(*id))
+            {
+                if let Some(d) = self.fork_drafts.iter_mut().find(|d| &d.id == id) {
+                    d.creation_key = uuid::Uuid::new_v4().to_string();
+                    d.message_id = uuid::Uuid::new_v4().to_string();
+                }
+                self.persist_fork_drafts();
+            }
+            self.draft_submitting = None;
+        }
+        let keep_draft = self.active_draft().is_some();
+        let switched = self.state.active_agent != state.active_agent;
+        let replaced = !self.state.timeline.epoch.is_empty()
+            && self.state.timeline.epoch != state.timeline.epoch;
+        let became_ready = !self.state.ready && state.ready;
+        if self.creating && switched && !state.active_agent.is_empty() {
+            self.creating = false;
+            self.close_surface(window, cx);
+        } else if self.creating && (!state.connected || (!state.busy && !state.error.is_empty())) {
+            self.creating = false;
+        }
+        if (switched || replaced) && !keep_draft {
+            self.close_surface(window, cx);
+            self.allow_collaboration = false;
+            if !editor_was_draft && !self.draft_restore_pending {
+                self.stash_draft(cx);
+            }
+            self.remember_history_view();
+            let draft = self
+                .drafts
+                .get(&draft_key(&self.settings.endpoint, &state.active_agent))
+                .cloned()
+                .unwrap_or_default();
+            self.composer
+                .update(cx, |s, cx| s.set_value(draft, window, cx));
+            self.restore_history_view(&state, cx);
+        } else if !switched && self.state.timeline.revision != state.timeline.revision {
+            let old = &self.state.timeline.entries;
+            let new = &state.timeline.entries;
+            let mut prefix = 0;
+            while prefix < old.len().min(new.len())
+                && (Arc::ptr_eq(&old[prefix], &new[prefix])
+                    || (old[prefix].seq_start == new[prefix].seq_start
+                        && old[prefix].seq_end == new[prefix].seq_end
+                        && old[prefix].item == new[prefix].item))
+            {
+                prefix += 1;
+            }
+            let mut suffix = 0;
+            while suffix < old.len().min(new.len()) - prefix {
+                let a = &old[old.len() - suffix - 1];
+                let b = &new[new.len() - suffix - 1];
+                if a.seq_start != b.seq_start || a.seq_end != b.seq_end || a.item != b.item {
+                    break;
+                }
+                suffix += 1;
+            }
+            // Inserting older pages preserves the existing rows and their scroll anchor.
+            self.list
+                .splice(prefix..old.len() - suffix, new.len() - prefix - suffix);
+        }
+        if let Some((id, agent, body)) = &self.pending_send {
+            if state.sent_message.as_deref() == Some(id) {
+                if state.active_agent == *agent && self.composer.read(cx).value().as_ref() == body {
+                    self.composer
+                        .update(cx, |s, cx| s.set_value("", window, cx));
+                }
+                let image_key = draft_key(&self.settings.endpoint, agent);
+                let sent_id = id.clone();
+                self.sent_images(&image_key, &sent_id);
+                self.drafts.remove(&image_key);
+                self.pending_send = None;
+            } else if !state.connected || (!state.busy && !state.error.is_empty()) {
+                self.pending_send = None;
+            }
+        }
+        let workspace_changed = self.state.workspaces != state.workspaces;
+        let providers_changed = self.state.providers != state.providers;
+        let permissions_changed = self.state.permissions != state.permissions;
+        let config_changed = {
+            let old = self
+                .state
+                .agents
+                .iter()
+                .find(|a| text(a, "id") == state.active_agent);
+            let new = state
+                .agents
+                .iter()
+                .find(|a| text(a, "id") == state.active_agent);
+            [
+                "model",
+                "currentModeId",
+                "thinkingOptionId",
+                "title",
+                "availableModes",
+            ]
+            .iter()
+            .any(|key| old.map(|a| &a[*key]) != new.map(|a| &a[*key]))
+        };
+        if !state.connected || (state.error != self.state.error && !state.error.is_empty()) {
+            self.responding.clear();
+        }
+        if self.pending_stop.as_ref().is_some_and(|(id, revision)| {
+            !state.connected || (state.stop_completed > *revision && state.stop_agent == *id)
+        }) {
+            self.pending_stop = None;
+        }
+        if let Some(share) = &state.share
+            && self.state.share.as_ref().map(|s| &s.url) != Some(&share.url)
+        {
+            self.share_link
+                .update(cx, |s, cx| s.set_value(share.url.clone(), window, cx));
+            cx.write_to_clipboard(ClipboardItem::new_string(share.url.clone()));
+        }
+        let prepared = state
+            .prepared_fork
+            .as_ref()
+            .filter(|f| {
+                self.pending_fork
+                    .as_ref()
+                    .is_some_and(|p| p.request_id == f.request_id)
+            })
+            .cloned();
+        let preparation_error = state
+            .failed_fork
+            .as_ref()
+            .filter(|(id, _)| {
+                self.pending_fork
+                    .as_ref()
+                    .is_some_and(|p| &p.request_id == id)
+            })
+            .map(|(_, error)| error.clone())
+            .or_else(|| {
+                (self.pending_fork.is_some() && !state.connected).then(|| state.error.clone())
+            });
+        self.state = state;
+        if switched || timing_changed {
+            let folds = if self.settings.chat.display == crate::config::ChatDisplay::CollapseTurns {
+                chat_preferences::fold_turns(
+                    &self.state.timeline.entries,
+                    transcript::is_active(&self.state),
+                    &self.expanded_turns,
+                )
+            } else {
+                Default::default()
+            };
+            if folds.hidden != self.folded_turns.hidden {
+                let count = self.state.timeline.entries.len();
+                self.list.splice(0..count, count);
+            }
+            self.folded_turns = folds;
+        }
+        self.outline_tick(window, cx);
+        if self.draft_restore_pending && self.active_fork_draft.is_none() {
+            self.restore_conversation_editor(window, cx);
+        }
+        if let Some(prepared) = prepared {
+            self.finish_fork_preparation(prepared, window, cx);
+        } else if let Some(error) = preparation_error {
+            self.pending_fork = None;
+            self.fork_menu = None;
+            self.local_error = error;
+        }
+        if switched || timing_changed {
+            self.reply_timings = transcript::derive(
+                &self.state.timeline.entries,
+                transcript::is_active(&self.state),
+            );
+        }
+        if self.state.ready {
+            self.open_tabs
+                .retain(|id| self.state.agents.iter().any(|a| text(a, "id") == id));
+            if !self.state.active_agent.is_empty()
+                && !self.open_tabs.contains(&self.state.active_agent)
+            {
+                self.open_tabs.push(self.state.active_agent.clone());
+            }
+        }
+        if (switched || became_ready) && !self.state.active_agent.is_empty() {
+            let agent = self
+                .state
+                .agents
+                .iter()
+                .find(|a| text(a, "id") == self.state.active_agent);
+            if let Some(workspace) = agent.and_then(|a| {
+                self.state
+                    .workspaces
+                    .iter()
+                    .find(|w| w["id"] == a["workspaceId"])
+            }) {
+                self.projects_open
+                    .insert(text(workspace, "projectId").to_string());
+            } else {
+                self.projects_open.insert("unassigned".into());
+            }
+        }
+        if switched {
+            self.settings.host_mut().active_agent = self.state.active_agent.clone();
+            let agent = self.current_agent();
+            if let Some(workspace) = agent["workspaceId"].as_str() {
+                self.settings
+                    .host_mut()
+                    .workspace_agents
+                    .insert(workspace.into(), self.state.active_agent.clone());
+            }
+            self.settings.host_mut().open_tabs = self.open_tabs.clone();
+            if !self.temporary_connection {
+                let _ = self.settings.save();
+            }
+        }
+        if switched || config_changed {
+            self.update_current_controls(window, cx);
+        }
+        if workspace_changed {
+            let items = self
+                .state
+                .workspaces
+                .iter()
+                .map(|w| Choice::plain(workspace_label(w)))
+                .collect::<Vec<_>>();
+            self.workspace.update(cx, |s, cx| {
+                s.set_items(SearchableVec::new(items.clone()), window, cx)
+            });
+            self.new_workspace.update(cx, |s, cx| {
+                s.set_items(SearchableVec::new(items), window, cx)
+            });
+        }
+        if providers_changed {
+            let providers = self
+                .state
+                .providers
+                .iter()
+                .filter(|p| p["enabled"] != false)
+                .map(|p| Choice::from(p, "provider"))
+                .collect::<Vec<_>>();
+            let first = providers.iter().position(|p| !p.unavailable);
+            self.provider.update(cx, |s, cx| {
+                s.set_items(SearchableVec::new(providers), window, cx);
+                if s.selected_value().is_none() {
+                    s.set_selected_index(first.map(IndexPath::new), window, cx);
+                }
+            });
+            self.update_models(window, cx);
+            self.update_current_controls(window, cx);
+        }
+        if permissions_changed {
+            self.rebuild_questions(window, cx);
+        }
+        if self.active_dialog.is_some() {
+            window.refresh();
+        }
+        cx.notify();
+    }
+    fn update_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let provider = chosen(&self.provider, cx);
+        let p = self
+            .state
+            .providers
+            .iter()
+            .find(|p| text(p, "provider") == provider);
+        let models = p
+            .and_then(|p| p["models"].as_array())
+            .map(|m| {
+                m.iter()
+                    .filter(|m| m["isSelectable"] != false)
+                    .map(|m| Choice::from(m, "id"))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let modes = p
+            .and_then(|p| p["modes"].as_array())
+            .map(|m| m.iter().map(|m| Choice::from(m, "id")).collect::<Vec<_>>())
+            .unwrap_or_default();
+        self.model.update(cx, |s, cx| {
+            s.set_items(SearchableVec::new(models), window, cx)
+        });
+        self.mode.update(cx, |s, cx| {
+            s.set_items(SearchableVec::new(modes), window, cx)
+        });
+        self.update_thinking(false, window, cx);
+    }
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.send_with_behavior(self.settings.chat.send_behavior, window, cx);
+    }
+    fn send_with_behavior(
+        &mut self,
+        mut behavior: paseo_native_client::controller::SendBehavior,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_draft().is_some() {
+            self.submit_fork_draft(window, cx);
+            return;
+        }
+        if !self.state.permissions.is_empty()
+            && behavior == paseo_native_client::controller::SendBehavior::Queue
+        {
+            behavior = paseo_native_client::controller::SendBehavior::Interrupt;
+        }
+        let body = self.composer.read(cx).value().to_string();
+        if !self.state.ready
+            || self.state.busy
+            || self.state.active_agent.is_empty()
+            || (body.trim().is_empty() && self.current_images().is_empty())
+            || self.images_busy()
+            || self.pending_send.is_some()
+        {
+            return;
+        }
+        if self
+            .state
+            .agents
+            .iter()
+            .any(|a| text(a, "id") == self.state.active_agent && a["archivedAt"].is_string())
+        {
+            self.local_error = "请先取消归档后再发送消息。".into();
+            cx.notify();
+            return;
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        self.pending_send = Some((id.clone(), self.state.active_agent.clone(), body.clone()));
+        if self.stress {
+            let mut state = self.state.clone();
+            let timeline = Arc::make_mut(&mut state.timeline);
+            let seq = timeline.entries.last().map(|e| e.seq_end + 1).unwrap_or(1);
+            timeline
+                .entries
+                .push(Arc::new(paseo_native_protocol::TimelineEntry {
+                    item: json!({"type":"user_message","messageId":id,"text":body}),
+                    seq_start: seq,
+                    seq_end: seq,
+                    timestamp: String::new(),
+                    turn_id: Some(format!("preview-{seq}")),
+                }));
+            timeline.revision += 1;
+            state.sent_message = Some(id);
+            self.receive(state, window, cx);
+            return;
+        }
+        self.dispatch(
+            Command::Send {
+                images: self.current_images(),
+                text: body,
+                message_id: id,
+                behavior,
+            },
+            cx,
+        );
+        if !self.state.busy {
+            self.pending_send = None;
+        }
+    }
+    fn rebuild_questions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.questions
+            .retain(|f| self.state.permissions.iter().any(|p| text(p, "id") == f.id));
+        self.responding
+            .retain(|id| self.state.permissions.iter().any(|p| text(p, "id") == id));
+        for request in &self.state.permissions {
+            if text(request, "kind") != "question"
+                || self.questions.iter().any(|f| f.id == text(request, "id"))
+            {
+                continue;
+            }
+            let mut form = QuestionForm {
+                id: text(request, "id").to_string(),
+                questions: Vec::new(),
+            };
+            if let Some(questions) = paseo_native_protocol::questions(&request["input"]) {
+                for q in questions {
+                    form.questions.push(Question {
+                        data: q.clone(),
+                        selected: HashSet::new(),
+                        other: cx.new(|cx| InputState::new(window, cx).placeholder("补充回答")),
+                    });
+                }
+            }
+            self.questions.push(form);
+        }
+    }
+    fn respond(&mut self, request: &Value, action: Value, cx: &mut Context<Self>) {
+        let id = text(request, "id").to_string();
+        if self.responding.contains(&id) {
+            return;
+        }
+        self.responding.insert(id.clone());
+        self.dispatch(
+            Command::Permission {
+                agent_id: self.state.active_agent.clone(),
+                request_id: id.clone(),
+                response: action,
+            },
+            cx,
+        );
+        if !self.state.ready || !self.local_error.is_empty() {
+            self.responding.remove(&id);
+        }
+    }
+    fn submit_questions(&mut self, request: &Value, cx: &mut Context<Self>) {
+        let Some(form) = self.questions.iter().find(|f| f.id == text(request, "id")) else {
+            return;
+        };
+        if form.questions.is_empty() {
+            self.local_error = "不支持的问题格式，请拒绝或使用其他客户端处理。".into();
+            cx.notify();
+            return;
+        }
+        let mut selections = Vec::new();
+        let mut texts = Vec::new();
+        let mut questions = Vec::new();
+        for q in &form.questions {
+            questions.push(q.data.clone());
+            selections.push(q.selected.iter().copied().collect());
+            texts.push(q.other.read(cx).value().to_string());
+        }
+        let answers = match paseo_native_protocol::question_answers(&questions, &selections, &texts)
+        {
+            Ok(v) => v,
+            Err(error) => {
+                self.local_error = error;
+                cx.notify();
+                return;
+            }
+        };
+        let mut input = request["input"].clone();
+        input["answers"] = answers;
+        self.respond(
+            request,
+            json!({"behavior":"allow","updatedInput":input}),
+            cx,
+        );
+    }
+    fn row(&mut self, index: usize, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.folded_turns.hidden.contains(&index) {
+            return div().h_0().into_any_element();
+        }
+        let Some(entry) = self.state.timeline.entries.get(index).cloned() else {
+            return div().into_any_element();
+        };
+        let key = entry.key();
+        let kind = text(&entry.item, "type");
+        let body = entry.body();
+        let user = kind == "user_message";
+        let assistant = kind == "assistant_message";
+        let tool = matches!(kind, "tool_call" | "reasoning");
+        let expanded = chat_preferences::details_open(
+            kind,
+            &self.settings.chat,
+            self.detail_overrides.get(&key).copied(),
+        );
+        let (previous_tool, next_tool) = density::tool_neighbors(
+            &self.state.timeline.entries,
+            index,
+            &self.folded_turns.hidden,
+        );
+        let mut content = div()
+            .w_full()
+            .min_w_0()
+            .max_w(px(if user { 660. } else { 800. }))
+            .text_size(px(15.))
+            .line_height(relative(1.65))
+            .when(user, |r| {
+                r.px_4()
+                    .py_3()
+                    .rounded(px(16.))
+                    .bg(self.surface(HOVER, 0.86))
+            })
+            .when(tool, |r| {
+                r.px_2()
+                    .rounded_md()
+                    .when(expanded, |r| r.py(px(4.)).bg(self.surface(SURFACE, 0.65)))
+            });
+        if user {
+            content = content.child(self.message_images(&entry.item));
+        }
+        if !user && !assistant {
+            let title = if kind == "reasoning" {
+                "思考过程".into()
+            } else if tool {
+                format!(
+                    "{} · {}",
+                    text(&entry.item, "name"),
+                    match text(&entry.item, "status") {
+                        "completed" => "完成",
+                        "running" => "进行中",
+                        "failed" => "失败",
+                        "pending" => "等待中",
+                        "cancelled" => "已取消",
+                        other => other,
+                    }
+                )
+            } else {
+                kind.to_string()
+            };
+            let toggle = key.clone();
+            let copy = body.clone();
+            content = content.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .line_height(px(20.))
+                    .when(!tool || expanded, |r| r.mb(px(6.)))
+                    .when(tool, |r| {
+                        r.child(
+                            Button::new(("expand", index))
+                                .icon(if expanded {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                })
+                                .ghost()
+                                .small()
+                                .size(px(24.))
+                                .accessibility_label(if expanded {
+                                    "收起详情"
+                                } else {
+                                    "展开详情"
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.detail_overrides.insert(toggle.clone(), !expanded);
+                                    this.list.splice(index..index + 1, 1);
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(14.))
+                            .text_color(rgb(MUTED))
+                            .child(title),
+                    )
+                    .child(
+                        Button::new(("copy", index))
+                            .icon(IconName::Copy)
+                            .ghost()
+                            .small()
+                            .size(px(24.))
+                            .accessibility_label("复制消息")
+                            .tooltip("复制消息")
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                            }),
+                    ),
+            );
+        }
+        if !tool || expanded {
+            if user || assistant {
+                if self.markdown.len() > 128 {
+                    self.markdown.clear();
+                }
+                let cached = self.markdown.entry(key.clone()).or_insert_with(|| {
+                    (
+                        body.clone(),
+                        cx.new(|cx| TextViewState::markdown(&body, cx)),
+                    )
+                });
+                if cached.0 != body {
+                    cached.1.update(cx, |s, cx| s.set_text(&body, cx));
+                    cached.0 = body.clone();
+                }
+                content =
+                    content.child(TextView::new(&cached.1).selectable(true).scrollable(false));
+            } else {
+                content = content.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(MUTED))
+                        .child(gpui_kit::component::label::Label::new(body.clone())),
+                );
+            }
+        }
+        if assistant {
+            content = content.child(self.reply_footer(index, &entry, body, cx));
+        } else if user {
+            content = content.child(
+                div().mt_1().flex().justify_end().child(
+                    Button::new(("copy-user", index))
+                        .icon(IconName::Copy)
+                        .ghost()
+                        .small()
+                        .size(px(24.))
+                        .accessibility_label("复制消息")
+                        .tooltip("复制消息")
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(body.clone()))
+                        }),
+                ),
+            );
+        }
+        div()
+            .id(SharedString::from(key))
+            .w_full()
+            .px_6()
+            .when(tool, |r| {
+                r.pt(px(if previous_tool { 1. } else { 4. }))
+                    .pb(px(if next_tool { 1. } else { 8. }))
+            })
+            .when(!tool, |r| r.pt(px(6.)).pb(px(8.)))
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(800.))
+                    .flex()
+                    .when(user, |r| r.justify_end())
+                    .child(content),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(800.))
+                    .child(self.turn_summary(index, cx)),
+            )
+            .into_any_element()
+    }
+    fn permission_card(&mut self, request: Value, cx: &mut Context<Self>) -> AnyElement {
+        let id = text(&request, "id").to_string();
+        let disabled = self.responding.contains(&id) || !self.state.ready;
+        let mut card = div()
+            .p_3()
+            .border_1()
+            .border_color(rgb(BORDER))
+            .rounded_md()
+            .mb_2()
+            .child(
+                div()
+                    .font_weight(FontWeight::BOLD)
+                    .child(format!("需要处理 · {}", text(&request, "name"))),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .child(text(&request, "description").to_string()),
+            );
+        if text(&request, "kind") == "question" {
+            if let Some(form_index) = self.questions.iter().position(|f| f.id == id) {
+                for (qi, q) in self.questions[form_index].questions.iter().enumerate() {
+                    card = card.child(div().mt_2().child(text(&q.data, "question").to_string()));
+                    let mut options = div().flex().flex_wrap().gap_2().mt_2();
+                    for (oi, option) in q.data["options"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .enumerate()
+                    {
+                        let label = format!(
+                            "{} {}",
+                            if q.selected.contains(&oi) {
+                                "✓"
+                            } else {
+                                "○"
+                            },
+                            text(option, "label")
+                        );
+                        let form_id = id.clone();
+                        options = options.child(
+                            Button::new(SharedString::from(format!("{id}-{qi}-{oi}")))
+                                .label(label)
+                                .disabled(disabled)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let Some(q) = this
+                                        .questions
+                                        .iter_mut()
+                                        .find(|f| f.id == form_id)
+                                        .and_then(|f| f.questions.get_mut(qi))
+                                    else {
+                                        return;
+                                    };
+                                    if q.selected.contains(&oi) {
+                                        q.selected.remove(&oi);
+                                    } else {
+                                        if q.data["multiSelect"] != true {
+                                            q.selected.clear();
+                                        }
+                                        q.selected.insert(oi);
+                                    }
+                                    cx.notify();
+                                })),
+                        );
+                    }
+                    card = card.child(options);
+                    if q.data["allowOther"] == true
+                        || q.data["options"].as_array().is_none_or(Vec::is_empty)
+                    {
+                        card = card.child(Input::new(&q.other).disabled(disabled));
+                    }
+                }
+            }
+            let r = request.clone();
+            card = card.child(
+                Button::new(SharedString::from(format!("submit-{id}")))
+                    .label("提交回答")
+                    .primary()
+                    .disabled(disabled)
+                    .on_click(cx.listener(move |this, _, _, cx| this.submit_questions(&r, cx))),
+            );
+        } else {
+            card = card.child(
+                div()
+                    .text_sm()
+                    .child(serde_json::to_string_pretty(&request["input"]).unwrap_or_default()),
+            );
+            let mut actions = div().flex().flex_wrap().gap_2().mt_2();
+            if let Some(items) = request["actions"].as_array().filter(|a| !a.is_empty()) {
+                for action in items {
+                    let r = request.clone();
+                    let action = action.clone();
+                    actions=actions.child(Button::new(SharedString::from(format!("{id}-{}",text(&action,"id")))).label(text(&action,"label").to_string()).disabled(disabled)
+                        .on_click(cx.listener(move |this,_,_,cx|this.respond(&r,json!({"behavior":action["behavior"],"selectedActionId":action["id"]}),cx))));
+                }
+            } else {
+                let r = request.clone();
+                actions = actions.child(
+                    Button::new(SharedString::from(format!("allow-{id}")))
+                        .label("本次允许")
+                        .disabled(disabled)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.respond(&r, json!({"behavior":"allow"}), cx)
+                        })),
+                );
+            }
+            card = card.child(actions);
+        }
+        let r = request.clone();
+        card = card.child(
+            Button::new(SharedString::from(format!("deny-{id}")))
+                .label("拒绝 / 取消")
+                .disabled(disabled)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.respond(&r, json!({"behavior":"deny","message":"User declined"}), cx)
+                })),
+        );
+        if self.responding.contains(&id) {
+            card = card.child("已发送，等待 daemon 确认；可刷新核对。");
+        }
+        card.into_any_element()
+    }
+    fn load_stress(&mut self, cx: &mut Context<Self>) {
+        let mut timeline = paseo_native_protocol::Timeline::default();
+        for i in 0..10000 {
+            timeline.entries.push(Arc::new(paseo_native_protocol::TimelineEntry{seq_start:i+1,seq_end:i+1,timestamp:String::new(),turn_id:None,
+            item:json!({"type":if i%2==0{"user_message"}else{"assistant_message"},"messageId":format!("stress-{i}"),
+                "text":format!("## 消息 {i}\n\n中文、emoji 🦀 和 **Markdown**。\n\n```rust\nfn main() {{ println!(\"Paseo Native\"); }}\n```\n\n- 长会话滚动验证\n- 输入法与复制验证")})}));
+        }
+        timeline.revision = 1;
+        self.state.timeline = Arc::new(timeline);
+        self.state.active_agent = "offline-stress".into();
+        self.list.reset(10000);
+        self.list.scroll_to_end();
+        self.settings_page = false;
+        self.stress = true;
+        cx.notify();
+    }
+}
+
+impl Render for Desktop {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.settings_page {
+            self.settings_view(window, cx)
+        } else {
+            self.chat_view(window, cx)
+        }
+    }
+}
+
+impl Desktop {
+    fn background_scene(&self, content: gpui::Div) -> AnyElement {
+        let mut scene = div()
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .bg(
+                rgb(PAGE).alpha(if self.settings.appearance.transparent_window {
+                    0.
+                } else {
+                    1.
+                }),
+            );
+        if let Some(path) = &self.wallpaper {
+            scene = scene.child(
+                img(path.clone())
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Cover)
+                    .opacity(self.settings.appearance.wallpaper_opacity),
+            );
+        }
+        scene
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .bg(rgb(PAGE).alpha(
+                        self.settings
+                            .appearance
+                            .backdrop_opacity(self.wallpaper.is_some()),
+                    )),
+            )
+            .child(content.relative())
+            .into_any_element()
+    }
+}
