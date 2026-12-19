@@ -855,6 +855,7 @@ impl Desktop {
             .items_center()
             .child(
                 div()
+                    .id("composer-box")
                     .w_full()
                     .max_w(px(960.))
                     .p_3()
@@ -862,6 +863,12 @@ impl Desktop {
                     .border_color(rgb(BORDER))
                     .rounded(px(16.))
                     .bg(self.surface(SURFACE, 0.95))
+                    .drag_over::<ExternalPaths>(|style, _, _, _| {
+                        style.border_color(rgb(GREEN)).bg(rgb(SURFACE).alpha(0.98))
+                    })
+                    .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                        this.drop_images(paths, window, cx)
+                    }))
                     .child(self.draft_attachment(cx))
                     .when(
                         !self.current_images().is_empty() || self.images_busy(),

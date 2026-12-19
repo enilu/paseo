@@ -2,7 +2,7 @@ use super::*;
 use paseo_native_client::images::{
     ComposerImage, MAX_IMAGES, import_image, read_bounded, validate_batch,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub(super) fn load() -> HashMap<String, Vec<ComposerImage>> {
     Settings::drafts_path()
@@ -14,6 +14,15 @@ pub(super) fn load() -> HashMap<String, Vec<ComposerImage>> {
 pub(super) enum Source {
     Bytes(Vec<u8>),
     File(PathBuf),
+}
+/// Matches the formats the bundled image decoder can normalize to PNG.
+pub(super) fn image_file(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        matches!(
+            e.to_ascii_lowercase().as_str(),
+            "png" | "jpg" | "jpeg" | "webp" | "bmp"
+        )
+    })
 }
 impl Desktop {
     pub(super) fn image_key(&self) -> String {
@@ -144,13 +153,8 @@ impl Desktop {
             match entry {
                 ClipboardEntry::Image(image) => sources.push(Source::Bytes(image.bytes().to_vec())),
                 ClipboardEntry::ExternalPaths(paths) => {
-                    for path in &paths.0 {
-                        if path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-                            matches!(
-                                e.to_ascii_lowercase().as_str(),
-                                "png" | "jpg" | "jpeg" | "webp" | "bmp"
-                            )
-                        }) {
+                    for path in paths.paths() {
+                        if image_file(path) {
                             sources.push(Source::File(path.clone()));
                         }
                     }
@@ -164,12 +168,36 @@ impl Desktop {
         self.import_images(sources, window, cx);
         true
     }
+    pub(super) fn drop_images(
+        &mut self,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if text(&self.current_agent(), "id").is_empty() {
+            self.local_error = "请先选择会话或新建任务，再拖入图片".into();
+            cx.notify();
+            return;
+        }
+        let sources: Vec<Source> = paths
+            .paths()
+            .iter()
+            .filter(|p| image_file(p))
+            .map(|p| Source::File(p.clone()))
+            .collect();
+        if sources.is_empty() {
+            self.local_error = "仅支持拖入 PNG、JPEG、WebP、BMP 图片".into();
+            cx.notify();
+            return;
+        }
+        self.import_images(sources, window, cx);
+    }
     fn import_images(&mut self, sources: Vec<Source>, window: &mut Window, cx: &mut Context<Self>) {
         if self.image_processing.is_some()
             || self.pending_send.is_some()
             || self.draft_submitting.is_some()
         {
-            self.local_error = "正在处理或发送图片，请稍后再粘贴".into();
+            self.local_error = "正在处理或发送图片，请稍后再添加".into();
             cx.notify();
             return;
         }
@@ -317,5 +345,29 @@ impl Desktop {
             );
         }
         row.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::image_file;
+    use std::path::PathBuf;
+
+    #[test]
+    fn image_file_accepts_supported_formats_and_rejects_others() {
+        for name in [
+            "a.PNG", "b.jpg", "c.JpEg", "d.webp", "e.bmp", "f.jpeg", "g.png",
+        ] {
+            assert!(
+                image_file(&PathBuf::from(name)),
+                "{name} should be an image"
+            );
+        }
+        for name in ["a.gif", "b.pdf", "c.txt", "d.heic", "noext", "a.png.exe"] {
+            assert!(
+                !image_file(&PathBuf::from(name)),
+                "{name} should not be an image"
+            );
+        }
     }
 }
