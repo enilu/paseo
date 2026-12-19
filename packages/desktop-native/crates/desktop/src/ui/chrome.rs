@@ -832,6 +832,8 @@ impl Desktop {
             !self.current_images().is_empty(),
             self.images_busy(),
         );
+        let has_attachments =
+            !self.current_attachments().is_empty() || self.attachments_uploading();
         let can_send = self.state.ready
             && !self.state.busy
             && active
@@ -844,8 +846,10 @@ impl Desktop {
             && self.pending_send.is_none()
             && !a["archivedAt"].is_string()
             && !self.images_busy()
+            && !self.attachments_uploading()
             && (!self.composer.read(cx).value().trim().is_empty()
-                || !self.current_images().is_empty());
+                || !self.current_images().is_empty()
+                || has_attachments);
         div()
             .px_6()
             .pt_2()
@@ -870,6 +874,7 @@ impl Desktop {
                         this.drop_images(paths, window, cx)
                     }))
                     .child(self.draft_attachment(cx))
+                    .when(has_attachments, |row| row.child(self.attachment_chips(cx)))
                     .when(
                         !self.current_images().is_empty() || self.images_busy(),
                         |row| row.child(self.image_previews(cx)),

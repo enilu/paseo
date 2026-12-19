@@ -131,6 +131,8 @@ pub struct Desktop {
     pending_stop: Option<(String, u64)>,
     drafts: HashMap<String, String>,
     images: HashMap<String, Vec<paseo_native_client::images::ComposerImage>>,
+    attachments: HashMap<String, Vec<paseo_native_client::uploads::UploadedAttachment>>,
+    uploads_pending: HashSet<String>,
     image_processing: Option<String>,
     image_task: Option<Task<()>>,
     settings_page: bool,
@@ -633,6 +635,12 @@ impl Desktop {
             } else {
                 composer_images::load()
             },
+            attachments: if preview || temporary_endpoint.is_some() {
+                HashMap::new()
+            } else {
+                composer_images::load_attachments()
+            },
+            uploads_pending: HashSet::new(),
             image_processing: None,
             image_task: None,
             drafts: if preview || temporary_endpoint.is_some() {
@@ -1194,6 +1202,7 @@ impl Desktop {
                 let image_key = draft_key(&self.settings.endpoint, agent);
                 let sent_id = id.clone();
                 self.sent_images(&image_key, &sent_id);
+                self.sent_attachments(&image_key, &sent_id);
                 self.drafts.remove(&image_key);
                 self.pending_send = None;
             } else if !state.connected || (!state.busy && !state.error.is_empty()) {
@@ -1237,6 +1246,11 @@ impl Desktop {
             self.share_link
                 .update(cx, |s, cx| s.set_value(share.url.clone(), window, cx));
             cx.write_to_clipboard(ClipboardItem::new_string(share.url.clone()));
+        }
+        if let Some((file_name, attachment)) = &state.uploaded_file
+            && self.state.uploaded_file.as_ref().map(|(_, prev)| &prev.id) != Some(&attachment.id)
+        {
+            self.receive_uploaded_file(file_name, attachment.clone(), cx);
         }
         let prepared = state
             .prepared_fork
@@ -1424,11 +1438,15 @@ impl Desktop {
             behavior = paseo_native_client::controller::SendBehavior::Interrupt;
         }
         let body = self.composer.read(cx).value().to_string();
+        let attachments = self.current_attachments();
         if !self.state.ready
             || self.state.busy
             || self.state.active_agent.is_empty()
-            || (body.trim().is_empty() && self.current_images().is_empty())
+            || (body.trim().is_empty()
+                && self.current_images().is_empty()
+                && attachments.is_empty())
             || self.images_busy()
+            || !self.uploads_pending.is_empty()
             || self.pending_send.is_some()
         {
             return;
@@ -1466,6 +1484,7 @@ impl Desktop {
         self.dispatch(
             Command::Send {
                 images: self.current_images(),
+                attachments,
                 text: body,
                 message_id: id,
                 behavior,

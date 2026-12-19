@@ -115,6 +115,7 @@ impl Desktop {
             self.leave_fork_draft(window, cx);
         }
         self.clear_images(&draft_key(&self.settings.endpoint, id));
+        self.clear_attachments(&draft_key(&self.settings.endpoint, id));
         self.fork_drafts.retain(|d| d.id != id);
         if was_active && !self.open_tabs.contains(&self.state.active_agent) {
             if let Some(next) = self.open_tabs.first().cloned() {

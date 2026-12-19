@@ -18,6 +18,7 @@ impl std::error::Error for DaemonError {}
 enum Outgoing {
     Request(Value, Reply),
     Notify(Value),
+    Binary(Vec<u8>, Reply),
 }
 
 #[derive(Clone)]
@@ -46,6 +47,34 @@ impl Rpc {
             .await
             .context("Request timed out; check server state before retrying a mutation")?
             .context("Connection closed before acknowledgement")?
+    }
+
+    /// Sends a request without arming the default timeout; the caller awaits
+    /// the returned receiver itself (used by file uploads whose deadline only
+    /// starts after the final binary frame is queued).
+    pub fn request_no_queue(&self, message: Value) -> oneshot::Receiver<Result<Value>> {
+        let mut message = message;
+        let id = text(&message, "requestId").to_string();
+        if id.is_empty() {
+            let id = Uuid::new_v4().to_string();
+            message["requestId"] = json!(id);
+        }
+        let (tx, rx) = oneshot::channel();
+        let _ = self.tx.try_send(Outgoing::Request(message, tx));
+        rx
+    }
+
+    pub async fn send_binary(&self, frame: &[u8]) -> Result<()> {
+        let (tx, rx) = oneshot::channel();
+        self.tx
+            .send(Outgoing::Binary(frame.to_vec(), tx))
+            .await
+            .context("Connection closed")?;
+        let _: Value = rx
+            .await
+            .context("Connection closed before binary flush")?
+            .context("Binary frame rejected")?;
+        Ok(())
     }
 
     pub async fn notify(&self, message: Value) -> Result<()> {
@@ -147,6 +176,11 @@ impl Connection {
                                     pending.insert(text(&v,"requestId").to_string(),reply); v
                                 },
                                 Outgoing::Notify(v)=>v,
+                                Outgoing::Binary(frame,reply)=>{
+                                    socket.send(Message::Binary(frame.into())).await?;
+                                    let _=reply.send(Ok(json!({"type":"binary.sent"})));
+                                    continue;
+                                },
                             };
                             socket.send(Message::Text(session(message).to_string().into())).await?;
                         }
@@ -165,7 +199,7 @@ impl Connection {
                                 }
                                 Message::Ping(v)=>socket.send(Message::Pong(v)).await?,
                                 Message::Close(_)=>bail!("Daemon disconnected"),
-                                Message::Binary(_)=>bail!("Unexpected binary transport; native client did not negotiate it"),
+                                Message::Binary(_)=>{ last_received = tokio::time::Instant::now(); }
                                 _=>{}
                             }
                         }

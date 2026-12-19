@@ -11,6 +11,14 @@ pub(super) fn load() -> HashMap<String, Vec<ComposerImage>> {
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default()
 }
+pub(super) fn load_attachments()
+-> HashMap<String, Vec<paseo_native_client::uploads::UploadedAttachment>> {
+    Settings::drafts_path()
+        .ok()
+        .and_then(|p| std::fs::read(p.with_file_name("attachment-drafts.json")).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
 pub(super) enum Source {
     Bytes(Vec<u8>),
     File(PathBuf),
@@ -175,22 +183,223 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         if text(&self.current_agent(), "id").is_empty() {
-            self.local_error = "请先选择会话或新建任务，再拖入图片".into();
+            self.local_error = "请先选择会话或新建任务，再拖入文件".into();
             cx.notify();
             return;
         }
-        let sources: Vec<Source> = paths
-            .paths()
-            .iter()
-            .filter(|p| image_file(p))
-            .map(|p| Source::File(p.clone()))
-            .collect();
-        if sources.is_empty() {
-            self.local_error = "仅支持拖入 PNG、JPEG、WebP、BMP 图片".into();
+        let mut images: Vec<Source> = Vec::new();
+        let mut files: Vec<PathBuf> = Vec::new();
+        for path in paths.paths() {
+            if path.is_dir() {
+                continue;
+            }
+            if image_file(path) {
+                images.push(Source::File(path.clone()));
+            } else {
+                files.push(path.clone());
+            }
+        }
+        if images.is_empty() && files.is_empty() {
+            self.local_error = "拖入的路径没有可用文件".into();
             cx.notify();
             return;
         }
-        self.import_images(sources, window, cx);
+        if !images.is_empty() {
+            self.import_images(images, window, cx);
+        }
+        if !files.is_empty() {
+            self.upload_attachments(files, window, cx);
+        }
+    }
+    pub(super) fn current_attachments(
+        &self,
+    ) -> Vec<paseo_native_client::uploads::UploadedAttachment> {
+        self.attachments
+            .get(&self.image_key())
+            .cloned()
+            .unwrap_or_default()
+    }
+    pub(super) fn attachments_uploading(&self) -> bool {
+        !self.uploads_pending.is_empty()
+    }
+    pub(super) fn persist_attachments(&mut self) {
+        if self.temporary_connection || self.stress {
+            return;
+        }
+        let result = (|| -> anyhow::Result<()> {
+            let path = Settings::drafts_path()?.with_file_name("attachment-drafts.json");
+            std::fs::create_dir_all(path.parent().unwrap())?;
+            let tmp = path.with_extension("json.tmp");
+            std::fs::write(&tmp, serde_json::to_vec(&self.attachments)?)?;
+            std::fs::rename(tmp, path)?;
+            Ok(())
+        })();
+        if let Err(e) = result {
+            self.local_error = format!("附件草稿保存失败：{e}");
+        }
+    }
+    pub(super) fn sent_attachments(&mut self, key: &str, message: &str) {
+        if let Some(items) = self.attachments.remove(key) {
+            if !items.is_empty() {
+                let sent_key = format!("sent:{}", draft_key(&self.settings.endpoint, message));
+                self.attachments.insert(sent_key, items);
+            }
+            self.persist_attachments();
+        }
+    }
+    pub(super) fn clear_attachments(&mut self, key: &str) {
+        if self.attachments.remove(key).is_some() {
+            self.persist_attachments();
+        }
+    }
+    pub(super) fn upload_attachments(
+        &mut self,
+        files: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.uploads_pending.len() >= 10
+            || self.pending_send.is_some()
+            || self.draft_submitting.is_some()
+        {
+            self.local_error = "正在上传附件，请稍后再添加".into();
+            cx.notify();
+            return;
+        }
+        let key = self.image_key();
+        for file in &files {
+            let name = file
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| file.to_string_lossy().to_string());
+            self.uploads_pending.insert(format!("{key}\u{1}{name}"));
+        }
+        self.local_error.clear();
+        cx.notify();
+        for file in files {
+            let task_key = key.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                let result = (|| async {
+                    let metadata = std::fs::metadata(&file)
+                        .map_err(|e| anyhow::anyhow!("无法读取附件文件：{e}"))?;
+                    if metadata.len() > paseo_native_client::uploads::MAX_UPLOAD_BYTES as u64 {
+                        anyhow::bail!("单个附件不能超过 100 MB");
+                    }
+                    let bytes = std::fs::read(&file)
+                        .map_err(|e| anyhow::anyhow!("无法读取附件文件：{e}"))?;
+                    let modified = metadata
+                        .modified()
+                        .ok()
+                        .map(|t| {
+                            let seconds = t
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_secs())
+                                .unwrap_or(0);
+                            format!("{seconds}000")
+                        })
+                        .unwrap_or_else(|| "0".to_string());
+                    let name = file
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "attachment".to_string());
+                    Ok((name, bytes, modified))
+                })()
+                .await;
+                let _ = this.update_in(cx, move |this, window, cx| match result {
+                    Err(e) => {
+                        this.uploads_pending
+                            .retain(|k| !k.starts_with(&format!("{task_key}\u{1}")));
+                        this.local_error = format!("上传附件失败：{e}");
+                        cx.notify();
+                    }
+                    Ok((name, bytes, modified)) => {
+                        this.dispatch(
+                            Command::UploadFile {
+                                file_name: name,
+                                bytes,
+                                modified_at: modified,
+                            },
+                            cx,
+                        );
+                        let _ = window;
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+    pub(super) fn receive_uploaded_file(
+        &mut self,
+        file_name: &str,
+        attachment: paseo_native_client::uploads::UploadedAttachment,
+        cx: &mut Context<Self>,
+    ) {
+        let key = self.image_key();
+        self.uploads_pending
+            .retain(|k| !k.starts_with(&format!("{key}\u{1}{file_name}")));
+        self.attachments.entry(key).or_default().push(attachment);
+        self.persist_attachments();
+        cx.notify();
+    }
+    pub(super) fn attachment_chips(&self, cx: &mut Context<Self>) -> AnyElement {
+        let key = self.image_key();
+        let disabled = self.pending_send.is_some() || self.draft_submitting.is_some();
+        let mut row = div().flex().flex_wrap().gap_2().mb_2();
+        for item in self.current_attachments() {
+            let id = item.id.clone();
+            let target_key = key.clone();
+            let size_label = if item.size >= 1024 * 1024 {
+                format!("{:.1} MB", item.size as f64 / (1024.0 * 1024.0))
+            } else {
+                format!("{:.0} KB", item.size as f64 / 1024.0)
+            };
+            row = row.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .py(px(4.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .bg(self.surface(SURFACE, 0.9))
+                    .max_w(px(260.))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_ellipsis()
+                            .child(format!("{} · {}", item.file_name, size_label)),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("remove-attachment-{id}")))
+                            .icon(IconName::Close)
+                            .ghost()
+                            .size(px(20.))
+                            .accessibility_label("移除附件")
+                            .tooltip("移除附件")
+                            .disabled(disabled)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(items) = this.attachments.get_mut(&target_key) {
+                                    items.retain(|a| a.id != id);
+                                    if items.is_empty() {
+                                        this.attachments.remove(&target_key);
+                                    }
+                                }
+                                this.persist_attachments();
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        if self.attachments_uploading() {
+            row = row.child(
+                gpui_kit::component::label::Label::new("正在上传附件…")
+                    .text_sm()
+                    .text_color(rgb(MUTED)),
+            );
+        }
+        row.into_any_element()
     }
     fn import_images(&mut self, sources: Vec<Source>, window: &mut Window, cx: &mut Context<Self>) {
         if self.image_processing.is_some()

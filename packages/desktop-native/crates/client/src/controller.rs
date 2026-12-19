@@ -71,6 +71,12 @@ pub enum Command {
         message_id: String,
         behavior: SendBehavior,
         images: Vec<crate::images::ComposerImage>,
+        attachments: Vec<crate::uploads::UploadedAttachment>,
+    },
+    UploadFile {
+        file_name: String,
+        bytes: Vec<u8>,
+        modified_at: String,
     },
     Stop(String),
     Configure {
@@ -147,6 +153,7 @@ pub struct Snapshot {
     pub can_outline: bool,
     pub can_queue: bool,
     pub outline: Value,
+    pub uploaded_file: Option<(String, crate::uploads::UploadedAttachment)>,
 }
 
 pub struct Worker {
@@ -207,7 +214,7 @@ pub fn start(runtime: &tokio::runtime::Handle, config: ConnectionConfig) -> Work
                     let (view_cancel,_)=watch::channel(0_u64);
                     let mut session=Session { state:state.clone(), rpc:connection.rpc.clone(),
                         views:std::mem::take(&mut view_state),
-                        info:connection.server_info.clone(), timeline_subscription:None, directory_subscriptions:Vec::new(), dirty:false, reset_next:false };
+                        info:connection.server_info.clone(), timeline_subscription:None, directory_subscriptions:Vec::new(), dirty:false, reset_next:false, pending_upload:None };
                     match session.bootstrap().await {
                         Ok(())=>{
                             delay=1; session.state.ready=true;
@@ -327,7 +334,8 @@ pub fn start(runtime: &tokio::runtime::Handle, config: ConnectionConfig) -> Work
                                         || current.outline!=next.outline
                                         || current.submitted_draft!=next.submitted_draft
                                         || current.rejected_draft!=next.rejected_draft
-                                        || current.share.as_ref().map(|s|&s.url)!=next.share.as_ref().map(|s|&s.url) {
+                                        || current.share.as_ref().map(|s|&s.url)!=next.share.as_ref().map(|s|&s.url)
+                                        || current.uploaded_file.as_ref().map(|u|&u.1.id)!=next.uploaded_file.as_ref().map(|u|&u.1.id) {
                                         *current=next.clone(); true
                                     } else { false }
                                 });
@@ -373,6 +381,7 @@ struct Session {
     directory_subscriptions: Vec<String>,
     dirty: bool,
     reset_next: bool,
+    pending_upload: Option<(String, crate::uploads::UploadedAttachment)>,
 }
 impl Session {
     fn clear_active(&mut self) {
@@ -893,12 +902,13 @@ impl Session {
                 message_id,
                 behavior,
                 images,
+                attachments,
             } => {
                 if !self.state.view_error.is_empty() {
                     bail!("请先重新加载会话再发送消息");
                 }
                 if self.state.active_agent.is_empty()
-                    || (body.trim().is_empty() && images.is_empty())
+                    || (body.trim().is_empty() && images.is_empty() && attachments.is_empty())
                 {
                     bail!("Open an agent and enter a message");
                 }
@@ -907,12 +917,33 @@ impl Session {
                 }
                 let images =
                     tokio::task::spawn_blocking(move || crate::images::encode(&images)).await??;
-                let response=self.rpc.request_with_timeout(json!({"type":"send_agent_message_request","agentId":self.state.active_agent,
-                    "text":body,"messageId":message_id,"activeTurnBehavior":behavior,"images":images}),Duration::from_secs(60)).await?;
+                let wire_attachments: Vec<Value> =
+                    attachments.iter().map(|a| a.to_wire()).collect();
+                let mut request = json!({"type":"send_agent_message_request","agentId":self.state.active_agent,
+                    "text":body,"messageId":message_id,"activeTurnBehavior":behavior,"images":images});
+                if !wire_attachments.is_empty() {
+                    request["attachments"] = json!(wire_attachments);
+                }
+                let response = self
+                    .rpc
+                    .request_with_timeout(request, Duration::from_secs(60))
+                    .await?;
                 if response["payload"]["accepted"] == false {
                     bail!("Message rejected");
                 }
                 self.state.sent_message = Some(message_id);
+                self.dirty = true;
+            }
+            Command::UploadFile {
+                file_name,
+                bytes,
+                modified_at,
+            } => {
+                let attachment =
+                    crate::uploads::upload_file_bytes(&self.rpc, &file_name, bytes, &modified_at)
+                        .await?;
+                self.state.uploaded_file = Some((file_name.clone(), attachment.clone()));
+                self.pending_upload = Some((file_name, attachment));
                 self.dirty = true;
             }
             Command::Stop(agent_id) => {
@@ -1673,6 +1704,7 @@ mod tests {
                 message_id: "image-only".into(),
                 behavior: SendBehavior::Interrupt,
                 images: vec![attachment.clone()],
+                attachments: Vec::new(),
             })
             .await
             .unwrap();
@@ -1695,6 +1727,7 @@ mod tests {
                 message_id: "missing".into(),
                 behavior: SendBehavior::Interrupt,
                 images: vec![attachment],
+                attachments: Vec::new(),
             })
             .await
             .unwrap();
@@ -1761,6 +1794,7 @@ mod tests {
                 .commands
                 .send(Command::Send {
                     images: Vec::new(),
+                    attachments: Vec::new(),
                     text: "test".into(),
                     message_id: id.clone(),
                     behavior,

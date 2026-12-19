@@ -160,6 +160,7 @@ async fn main() -> Result<()> {
         .commands
         .send(Command::Send {
             images: Vec::new(),
+            attachments: Vec::new(),
             text: "echo hello".into(),
             message_id: message_id.clone(),
             behavior: Default::default(),
@@ -543,6 +544,7 @@ async fn main() -> Result<()> {
         .commands
         .send(Command::Send {
             images: Vec::new(),
+            attachments: Vec::new(),
             text: "echo hello".into(),
             message_id: Uuid::new_v4().to_string(),
             behavior: Default::default(),
