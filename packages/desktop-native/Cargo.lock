@@ -4641,6 +4641,7 @@ dependencies = [
  "paseo-native-protocol",
  "serde",
  "serde_json",
+ "tauri-winrt-notification",
  "tokio",
  "tracing",
  "tracing-subscriber",

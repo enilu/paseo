@@ -3,6 +3,7 @@ extern crate gpui_kit as gpui;
 use gpui_kit::*;
 mod assets;
 mod config;
+mod notify;
 mod theme;
 mod ui;
 fn main() {

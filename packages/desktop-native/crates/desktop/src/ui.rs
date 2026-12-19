@@ -143,6 +143,7 @@ pub struct Desktop {
     uploads_pending: HashSet<String>,
     queued_messages: HashMap<String, Vec<QueuedComposerMessage>>,
     image_preview: Option<PathBuf>,
+    attention_notified: HashMap<String, i64>,
     image_processing: Option<String>,
     image_task: Option<Task<()>>,
     settings_page: bool,
@@ -653,6 +654,7 @@ impl Desktop {
             uploads_pending: HashSet::new(),
             queued_messages: HashMap::new(),
             image_preview: None,
+            attention_notified: HashMap::new(),
             image_processing: None,
             image_task: None,
             drafts: if preview || temporary_endpoint.is_some() {
@@ -1285,6 +1287,7 @@ impl Desktop {
             .or_else(|| {
                 (self.pending_fork.is_some() && !state.connected).then(|| state.error.clone())
             });
+        self.detect_attention_notifications(&state);
         self.state = state;
         if switched || timing_changed {
             let folds = if self.settings.chat.display == crate::config::ChatDisplay::CollapseTurns {
@@ -1912,6 +1915,83 @@ impl Desktop {
             card = card.child("已发送，等待 daemon 确认；可刷新核对。");
         }
         card.into_any_element()
+    }
+    /// Mirrors the original client's OS notifications: when an agent the user
+    /// is not currently looking at finishes, errors, or asks for permission,
+    /// raise a Windows toast once per event.
+    fn detect_attention_notifications(&mut self, state: &Snapshot) {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        for agent in &state.agents {
+            let id = text(agent, "id").to_string();
+            let old_status = self
+                .state
+                .agents
+                .iter()
+                .find(|a| text(a, "id") == id)
+                .map(|a| text(a, "status").to_string())
+                .unwrap_or_default();
+            let new_status = text(agent, "status").to_string();
+            let was_running = matches!(old_status.as_str(), "running" | "initializing");
+            let permission_request = state
+                .permissions
+                .iter()
+                .find(|p| text(p, "agentId") == id)
+                .cloned();
+            let reason = if was_running && !permission_request.is_some() {
+                match new_status.as_str() {
+                    "needs_input" | "waiting" => Some("permission"),
+                    "failed" | "error" => Some("error"),
+                    "idle" | "done" => Some("finished"),
+                    _ => None,
+                }
+            } else if !self.state.permissions.is_empty() && permission_request.is_some() {
+                Some("permission")
+            } else {
+                None
+            };
+            let Some(reason) = reason else { continue };
+            // Only notify for agents away from the current view, like the original.
+            if id == self.state.active_agent && self.active_draft().is_none() {
+                continue;
+            }
+            if let Some(last) = self.attention_notified.get(&id)
+                && *last >= now_ms
+            {
+                continue;
+            }
+            self.attention_notified.insert(id.clone(), now_ms);
+            let title = match reason {
+                "permission" => "会话需要权限批准",
+                "error" => "会话出错，需要关注",
+                _ => "会话已完成",
+            };
+            let body = match reason {
+                "permission" => permission_request
+                    .as_ref()
+                    .map(|p| text(p, "description").to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| text(agent, "title").to_string()),
+                _ => {
+                    let latest = state
+                        .timeline
+                        .entries
+                        .iter()
+                        .rev()
+                        .find(|e| text(&e.item, "type") == "assistant_message")
+                        .map(|e| e.body());
+                    let preview: String = latest.unwrap_or_default().chars().take(120).collect();
+                    if preview.trim().is_empty() {
+                        text(agent, "title").to_string()
+                    } else {
+                        preview
+                    }
+                }
+            };
+            let _ = crate::notify::send_toast(title, &body);
+        }
     }
     fn load_stress(&mut self, cx: &mut Context<Self>) {
         let mut timeline = paseo_native_protocol::Timeline::default();

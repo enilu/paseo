@@ -505,41 +505,6 @@ impl Desktop {
                 },
                 row.title
             ))
-            .when(kind == Kind::Workspace || kind == Kind::Agent, |button| {
-                let card_title = row.title.clone();
-                let card_status = row.status.clone();
-                let card_branch = if kind == Kind::Workspace {
-                    self.state
-                        .workspaces
-                        .iter()
-                        .find(|w| text(w, "id") == row.id)
-                        .map(|w| text(&w["gitRuntime"], "currentBranch").to_string())
-                        .unwrap_or_default()
-                } else {
-                    self.state
-                        .agents
-                        .iter()
-                        .find(|a| text(a, "id") == row.id)
-                        .map(|a| text(a, "cwd").to_string())
-                        .unwrap_or_default()
-                };
-                let card_detail = row.detail.clone();
-                let status_label = match card_status.as_str() {
-                    "running" => "运行中",
-                    "needs_input" => "等待输入",
-                    "failed" => "出错",
-                    "attention" => "需要关注",
-                    _ => "空闲",
-                };
-                let mut summary = format!("{}\n{}", card_title, status_label);
-                if !card_branch.is_empty() {
-                    summary.push_str(&format!("\n分支 · {}", card_branch));
-                }
-                if !card_detail.is_empty() && card_detail != card_title {
-                    summary.push_str(&format!("\n{}", card_detail));
-                }
-                button.tooltip(summary).tooltip_placement(Placement::Right)
-            })
             .when(kind == Kind::Project || kind == Kind::Hint, |button| {
                 button.tooltip(row.detail.clone())
             })
@@ -614,10 +579,12 @@ impl Desktop {
         } else {
             button.into_any_element()
         };
+        let hover_group = SharedString::from(format!("sidebar-hover-{}", row.id));
         let mut item = div()
             .id(SharedString::from(format!("sidebar-row-{}", row.id)))
             .h(px(36.))
-            .group("sidebar-row")
+            .group(hover_group.clone())
+            .relative()
             .w_full()
             .flex()
             .items_center()
@@ -625,6 +592,95 @@ impl Desktop {
             .when(active, |r| r.bg(rgb(HOVER)))
             .pl(px(row.depth as f32 * 12.))
             .child(main);
+        if (kind == Kind::Workspace || kind == Kind::Agent) && self.sidebar_rename.is_none() {
+            let card_title = row.title.clone();
+            let card_status = row.status.clone();
+            let card_branch = if kind == Kind::Workspace {
+                self.state
+                    .workspaces
+                    .iter()
+                    .find(|w| text(w, "id") == row.id)
+                    .map(|w| text(&w["gitRuntime"], "currentBranch").to_string())
+                    .unwrap_or_default()
+            } else {
+                self.state
+                    .agents
+                    .iter()
+                    .find(|a| text(a, "id") == row.id)
+                    .map(|a| text(a, "cwd").to_string())
+                    .unwrap_or_default()
+            };
+            let card_detail = row.detail.clone();
+            item = item.child(
+                // Summary card to the right of the status indicator, matching the
+                // original client's hover card placement.
+                div()
+                    .absolute()
+                    .left_full()
+                    .top_0()
+                    .h(px(36.))
+                    .pl(px(10.))
+                    .flex()
+                    .items_center()
+                    .invisible()
+                    .group_hover(hover_group, |s| s.visible())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .px_3()
+                            .py(px(8.))
+                            .min_w(px(200.))
+                            .max_w(px(320.))
+                            .rounded(px(10.))
+                            .border_1()
+                            .border_color(rgb(BORDER))
+                            .bg(self.surface(SURFACE, 0.98))
+                            .shadow_md()
+                            .text_sm()
+                            .text_color(rgb(TEXT))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child({
+                                        let color = match card_status.as_str() {
+                                            "running" => GREEN,
+                                            "needs_input" => 0xe6b450,
+                                            "failed" => 0xe5484d,
+                                            "attention" => 0xe6b450,
+                                            _ => SUBTLE,
+                                        };
+                                        div().size(px(8.)).rounded_full().bg(rgb(color))
+                                    })
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .truncate()
+                                            .child(card_title.clone()),
+                                    ),
+                            )
+                            .when(!card_branch.is_empty(), |card| {
+                                card.child(
+                                    div()
+                                        .text_color(rgb(MUTED))
+                                        .truncate()
+                                        .child(format!("分支 · {}", card_branch)),
+                                )
+                            })
+                            .when(!card_detail.is_empty(), |card| {
+                                card.child(
+                                    div()
+                                        .text_color(rgb(MUTED))
+                                        .truncate()
+                                        .child(card_detail.clone()),
+                                )
+                            }),
+                    ),
+            );
+        }
         if kind == Kind::Project && row.id != "unassigned" && !row.detail.is_empty() {
             let project = row.id.clone();
             item = item.child(
