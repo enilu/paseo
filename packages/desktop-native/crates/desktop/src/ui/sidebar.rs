@@ -417,6 +417,7 @@ impl Desktop {
                 .into_any_element();
         }
         let kind = row.kind;
+        let hover_group = SharedString::from(format!("sidebar-hover-{}", row.id));
         let id = row.id.clone();
         let active = if kind == Kind::Workspace {
             self.current_agent()["workspaceId"] == row.id
@@ -441,7 +442,7 @@ impl Desktop {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .group_hover("sidebar-row", |r| r.opacity(0.))
+                            .group_hover(hover_group.clone(), |r| r.opacity(0.))
                             .child(identity(&row)),
                     )
                     .child(
@@ -579,7 +580,6 @@ impl Desktop {
         } else {
             button.into_any_element()
         };
-        let hover_group = SharedString::from(format!("sidebar-hover-{}", row.id));
         let mut item = div()
             .id(SharedString::from(format!("sidebar-row-{}", row.id)))
             .h(px(36.))
@@ -593,7 +593,6 @@ impl Desktop {
             .pl(px(row.depth as f32 * 12.))
             .child(main);
         if (kind == Kind::Workspace || kind == Kind::Agent) && self.sidebar_rename.is_none() {
-            let card_title = row.title.clone();
             let card_status = row.status.clone();
             let card_branch = if kind == Kind::Workspace {
                 self.state
@@ -611,75 +610,49 @@ impl Desktop {
                     .unwrap_or_default()
             };
             let card_detail = row.detail.clone();
-            item = item.child(
-                // Summary card to the right of the status indicator, matching the
-                // original client's hover card placement.
-                div()
-                    .absolute()
-                    .left_full()
-                    .top_0()
-                    .h(px(36.))
-                    .pl(px(10.))
-                    .flex()
-                    .items_center()
-                    .invisible()
-                    .group_hover(hover_group, |s| s.visible())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .px_3()
-                            .py(px(8.))
-                            .min_w(px(200.))
-                            .max_w(px(320.))
-                            .rounded(px(10.))
-                            .border_1()
-                            .border_color(rgb(BORDER))
-                            .bg(self.surface(SURFACE, 0.98))
-                            .shadow_md()
-                            .text_sm()
-                            .text_color(rgb(TEXT))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child({
-                                        let color = match card_status.as_str() {
-                                            "running" => GREEN,
-                                            "needs_input" => 0xe6b450,
-                                            "failed" => 0xe5484d,
-                                            "attention" => 0xe6b450,
-                                            _ => SUBTLE,
-                                        };
-                                        div().size(px(8.)).rounded_full().bg(rgb(color))
-                                    })
-                                    .child(
-                                        div()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .truncate()
-                                            .child(card_title.clone()),
-                                    ),
-                            )
-                            .when(!card_branch.is_empty(), |card| {
-                                card.child(
-                                    div()
-                                        .text_color(rgb(MUTED))
-                                        .truncate()
-                                        .child(format!("分支 · {}", card_branch)),
-                                )
-                            })
-                            .when(!card_detail.is_empty(), |card| {
-                                card.child(
-                                    div()
-                                        .text_color(rgb(MUTED))
-                                        .truncate()
-                                        .child(card_detail.clone()),
-                                )
-                            }),
-                    ),
-            );
+            let hover_id = row.id.clone();
+            let hover_id_move = row.id.clone();
+            let hover_title = row.title.clone();
+            let hover_status = card_status.clone();
+            let hover_branch = card_branch.clone();
+            let hover_detail = card_detail.clone();
+            item = item
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    if *hovered {
+                        // y is filled in by the move handler before paint settles;
+                        // default to first-row height when the pointer barely moved.
+                        let y = this
+                            .hover_card
+                            .as_ref()
+                            .filter(|c| c.row_id == hover_id)
+                            .map(|c| c.y)
+                            .unwrap_or(120.0);
+                        this.hover_card = Some(super::HoverSummaryCard {
+                            row_id: hover_id.clone(),
+                            y,
+                            title: hover_title.clone(),
+                            status: hover_status.clone(),
+                            branch: hover_branch.clone(),
+                            detail: hover_detail.clone(),
+                        });
+                    } else if this
+                        .hover_card
+                        .as_ref()
+                        .is_some_and(|c| c.row_id == hover_id)
+                    {
+                        this.hover_card = None;
+                    }
+                    cx.notify();
+                }))
+                .on_mouse_move(
+                    cx.listener(move |this, event: &gpui::MouseMoveEvent, _, _cx| {
+                        if let Some(card) = this.hover_card.as_mut()
+                            && card.row_id == hover_id_move
+                        {
+                            card.y = event.position.y.as_f32();
+                        }
+                    }),
+                );
         }
         if kind == Kind::Project && row.id != "unassigned" && !row.detail.is_empty() {
             let project = row.id.clone();
@@ -760,7 +733,10 @@ impl Desktop {
                 .disabled(!self.state.ready || self.state.busy)
                 .when(
                     self.sidebar_menu_open.as_deref() != Some(row.id.as_str()),
-                    |b| b.invisible().group_hover("sidebar-row", |r| r.visible()),
+                    |b| {
+                        b.invisible()
+                            .group_hover(hover_group.clone(), |r| r.visible())
+                    },
                 )
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                     sidebar_actions::workspace_menu(

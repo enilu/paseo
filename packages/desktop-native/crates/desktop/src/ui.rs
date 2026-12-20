@@ -52,6 +52,15 @@ pub(super) struct QueuedComposerMessage {
     pub images: Vec<paseo_native_client::images::ComposerImage>,
     pub attachments: Vec<paseo_native_client::uploads::UploadedAttachment>,
 }
+#[derive(Clone)]
+pub(super) struct HoverSummaryCard {
+    pub row_id: String,
+    pub y: f32,
+    pub title: String,
+    pub status: String,
+    pub branch: String,
+    pub detail: String,
+}
 struct Question {
     data: Value,
     selected: HashSet<usize>,
@@ -144,6 +153,7 @@ pub struct Desktop {
     queued_messages: HashMap<String, Vec<QueuedComposerMessage>>,
     image_preview: Option<PathBuf>,
     attention_notified: HashMap<String, i64>,
+    hover_card: Option<HoverSummaryCard>,
     image_processing: Option<String>,
     image_task: Option<Task<()>>,
     settings_page: bool,
@@ -655,6 +665,7 @@ impl Desktop {
             queued_messages: HashMap::new(),
             image_preview: None,
             attention_notified: HashMap::new(),
+            hover_card: None,
             image_processing: None,
             image_task: None,
             drafts: if preview || temporary_endpoint.is_some() {
@@ -2018,37 +2029,117 @@ impl Render for Desktop {
         } else {
             self.chat_view(window, cx)
         };
+        let mut root = div().relative().size_full().child(page);
         if let Some(path) = self.image_preview.clone() {
             // Full-screen image preview, matching the original client: click
             // anywhere or press Escape to close.
-            return div()
-                .id("image-preview-overlay")
-                .relative()
-                .size_full()
-                .bg(rgb(0x000000).alpha(0.88))
-                .flex()
-                .items_center()
-                .justify_center()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.image_preview = None;
-                    cx.notify();
-                }))
-                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                    if event.keystroke.key == "escape" {
+            root = root.child(
+                div()
+                    .id("image-preview-overlay")
+                    .absolute()
+                    .inset_0()
+                    .bg(rgb(0x000000).alpha(0.88))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_click(cx.listener(|this, _, _, cx| {
                         this.image_preview = None;
                         cx.notify();
-                        cx.stop_propagation();
-                    }
-                }))
-                .child(
-                    img(path)
-                        .max_w_full()
-                        .max_h_full()
-                        .object_fit(ObjectFit::Contain),
-                )
-                .into_any_element();
+                    }))
+                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "escape" {
+                            this.image_preview = None;
+                            cx.notify();
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(
+                        img(path)
+                            .max_w_full()
+                            .max_h_full()
+                            .object_fit(ObjectFit::Contain),
+                    ),
+            );
         }
-        page
+        if !self.settings_page
+            && let Some(card) = self.hover_card.clone()
+        {
+            let status_color = match card.status.as_str() {
+                "running" => GREEN,
+                "needs_input" => 0xe6b450,
+                "failed" => 0xe5484d,
+                "attention" => 0xe6b450,
+                _ => SUBTLE,
+            };
+            let status_label = match card.status.as_str() {
+                "running" => "运行中",
+                "needs_input" => "等待输入",
+                "failed" => "出错",
+                "attention" => "需要关注",
+                _ => "空闲",
+            };
+            let sidebar_edge = if self.sidebar_visible { 331.0 } else { 10.0 };
+            let card_top = px(card
+                .y
+                .max(48.0)
+                .min(window.viewport_size().height.as_f32() - 150.0));
+            root = root.child(
+                div().absolute().left(px(sidebar_edge)).top(card_top).child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .px_3()
+                        .py(px(10.))
+                        .min_w(px(220.))
+                        .max_w(px(320.))
+                        .rounded(px(10.))
+                        .border_1()
+                        .border_color(rgb(BORDER))
+                        .bg(rgb(SURFACE).alpha(0.985))
+                        .shadow_md()
+                        .text_sm()
+                        .text_color(rgb(TEXT))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(div().size(px(8.)).rounded_full().bg(rgb(status_color)))
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .truncate()
+                                        .child(card.title.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .flex_none()
+                                        .text_color(rgb(MUTED))
+                                        .child(status_label),
+                                ),
+                        )
+                        .when(!card.branch.is_empty(), |c| {
+                            c.child(
+                                div()
+                                    .text_color(rgb(MUTED))
+                                    .truncate()
+                                    .child(format!("分支 · {}", card.branch)),
+                            )
+                        })
+                        .when(!card.detail.is_empty(), |c| {
+                            c.child(
+                                div()
+                                    .text_color(rgb(MUTED))
+                                    .line_height(relative(1.4))
+                                    .child(card.detail.clone()),
+                            )
+                        }),
+                ),
+            );
+        }
+        root.into_any_element()
     }
 }
 
