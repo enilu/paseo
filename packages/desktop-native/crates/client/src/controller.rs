@@ -226,7 +226,10 @@ pub fn start(runtime: &tokio::runtime::Handle, config: ConnectionConfig) -> Work
                     let mut usage_timer=tokio::time::interval(Duration::from_secs(300));
                     usage_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                     let usage_events=connection.events.resubscribe();
-                    let supports_usage=connection.server_info["features"]["usageSources"]==true;
+                    // usageSources: streaming reports (v0.1.98+). Older hosts still
+                    // serve the one-shot provider.usage.list, so always poll.
+                    let usage_sources=connection.server_info["features"]["usageSources"]==true;
+                    let supports_usage=true;
                             loop {
                                 let result:Result<()>=tokio::select! {
                                     changed=views_rx.changed()=>{
@@ -302,7 +305,11 @@ pub fn start(runtime: &tokio::runtime::Handle, config: ConnectionConfig) -> Work
                                         session.dirty=true;Ok(())
                                     },
                                     _=usage_timer.tick(),if supports_usage=>{
-                                        let snapshot=crate::usage::load_summary(&connection.rpc,usage_events.resubscribe()).await;
+                                        let snapshot=if usage_sources {
+                                            crate::usage::load_summary(&connection.rpc,usage_events.resubscribe()).await
+                                        } else {
+                                            crate::usage::load_legacy_summary(&connection.rpc).await
+                                        };
                                         if let Ok(snapshot)=snapshot
                                             && session.state.usage.sources!=snapshot.sources {
                                             session.state.usage=snapshot;
