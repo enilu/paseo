@@ -26,7 +26,7 @@ pub struct Settings {
     pub ctrl_enter_send: bool,
     pub chat: ChatSettings,
 }
-#[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum SendShortcut {
     Enter,
     #[default]
@@ -51,7 +51,7 @@ pub struct ChatSettings {
 impl Default for ChatSettings {
     fn default() -> Self {
         Self {
-            send_shortcut: None,
+            send_shortcut: Some(SendShortcut::Enter),
             send_behavior: Default::default(),
             auto_expand_reasoning: false,
             display: Default::default(),
@@ -74,7 +74,7 @@ impl Default for Settings {
             appearance: Default::default(),
             hosts: HashMap::new(),
             auto_connect: false,
-            ctrl_enter_send: true,
+            ctrl_enter_send: false,
             chat: Default::default(),
         }
     }
@@ -107,6 +107,13 @@ impl Settings {
         }
         let mut settings: Self = serde_json::from_slice(&std::fs::read(path)?)
             .context("Unable to read native settings")?;
+        // The web client sends on Enter. Migrate old native defaults that had
+        // no explicit shortcut so an existing installation follows that rule
+        // after the next launch.
+        if settings.chat.send_shortcut.is_none() {
+            settings.chat.send_shortcut = Some(SendShortcut::Enter);
+            settings.ctrl_enter_send = false;
+        }
         settings.appearance.normalize();
         Ok(settings)
     }
@@ -207,13 +214,13 @@ mod tests {
             serde_json::from_str(r#"{"endpoint":"wss://example.com/ws","client_id":"existing"}"#)
                 .unwrap();
         assert!(!s.auto_connect);
-        assert!(s.ctrl_enter_send);
+        assert!(!s.ctrl_enter_send);
         assert!(!s.host().pinned_collapsed);
         assert_eq!(s.client_id, "existing");
         assert!(!s.chat.auto_expand_reasoning);
         assert!(s.chat.outline);
         let old: Settings = serde_json::from_str(r#"{"ctrl_enter_send":false}"#).unwrap();
-        assert!(old.send_shortcut().is_none());
+        assert_eq!(old.send_shortcut(), Some(SendShortcut::Enter));
         let mut changed = old;
         changed.chat.send_shortcut = Some(SendShortcut::Enter);
         changed.chat.display = ChatDisplay::CollapseTurns;

@@ -15,6 +15,19 @@ pub struct ConnectionConfig {
     pub active_agent: String,
 }
 
+/// A daemon-generated attention event that should be shown as an OS
+/// notification. The daemon computes `shouldNotify` per client, so the native
+/// client must consume this event instead of inferring completion from agent
+/// snapshots.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AttentionNotification {
+    pub agent_id: String,
+    pub reason: String,
+    pub timestamp: String,
+    pub title: String,
+    pub body: String,
+}
+
 #[derive(Clone, Debug)]
 pub enum Command {
     WorkspaceTitle {
@@ -33,6 +46,11 @@ pub enum Command {
     },
     Outline,
     Refresh,
+    ClientHeartbeat {
+        focused_agent_id: Option<String>,
+        app_visible: bool,
+        last_activity_at: String,
+    },
     CloseView,
     PrepareFork {
         request_id: String,
@@ -70,6 +88,15 @@ pub enum Command {
         text: String,
         message_id: String,
         behavior: SendBehavior,
+        images: Vec<crate::images::ComposerImage>,
+        attachments: Vec<crate::uploads::UploadedAttachment>,
+    },
+    ProviderSwitch {
+        agent_id: String,
+        provider: String,
+        model: Option<String>,
+        text: String,
+        message_id: String,
         images: Vec<crate::images::ComposerImage>,
         attachments: Vec<crate::uploads::UploadedAttachment>,
     },
@@ -153,9 +180,11 @@ pub struct Snapshot {
     pub can_outline: bool,
     pub can_queue: bool,
     pub can_upload_image_attachments: bool,
+    pub can_switch_provider: bool,
     pub outline: Value,
     pub usage: crate::usage::UsageSnapshot,
     pub uploaded_file: Option<(String, crate::uploads::UploadedAttachment)>,
+    pub attention: Option<AttentionNotification>,
 }
 
 pub struct Worker {
@@ -192,6 +221,7 @@ pub fn start(runtime: &tokio::runtime::Handle, config: ConnectionConfig) -> Work
                     state.can_outline=connection.server_info["features"]["agentTimelinePromptIndex"]==true;
                     state.can_queue=connection.server_info["features"]["nonAgentMessageQueue"]==true;
                     state.can_upload_image_attachments=connection.server_info["features"]["uploadedImageAttachments"]==true;
+                    state.can_switch_provider=connection.server_info["features"]["providerSwitching"]==true;
                     state.can_add_project=connection.server_info["features"]["projectAdd"]==true;
                     state.can_mark_unread=connection.server_info["features"]["workspaceMarkUnread"]==true;
                     state.can_undo_workspace_archive=connection.server_info["features"]["workspaceArchiveUndo"]==true;
@@ -213,6 +243,8 @@ pub fn start(runtime: &tokio::runtime::Handle, config: ConnectionConfig) -> Work
                     });
                     let mut shares=tokio::task::JoinSet::new();
                     let mut view_tasks=tokio::task::JoinSet::new();
+                    let mut usage_tasks: tokio::task::JoinSet<Result<crate::usage::UsageSnapshot>> =
+                        tokio::task::JoinSet::new();
                     let (view_events,mut view_results)=mpsc::channel(32);
                     let (view_cancel,_)=watch::channel(0_u64);
                     let mut session=Session { state:state.clone(), rpc:connection.rpc.clone(),
@@ -248,10 +280,29 @@ pub fn start(runtime: &tokio::runtime::Handle, config: ConnectionConfig) -> Work
                                         Ok(())
                                     },
                                     _=view_tasks.join_next(),if !view_tasks.is_empty()=>{Ok(())},
+                                    result=usage_tasks.join_next(),if !usage_tasks.is_empty()=>{
+                                        if let Some(Ok(Ok(snapshot)))=result
+                                            && session.state.usage.sources!=snapshot.sources {
+                                            session.state.usage=snapshot;
+                                            updates_tx.send_replace(session.state.clone());
+                                        }
+                                        Ok(())
+                                    },
                                     command=commands_rx.recv()=>{
                                         let Some(command)=command else { return; };
                                         if matches!(command,Command::Outline) {
                                             session.load_view_outline(&view_events,&mut view_tasks);continue;
+                                        }
+                                        if let Command::ClientHeartbeat { focused_agent_id, app_visible, last_activity_at } = command {
+                                            let _ = session.rpc.notify(json!({
+                                                "type":"client_heartbeat",
+                                                "deviceType":"web",
+                                                "focusedAgentId":focused_agent_id,
+                                                "focusedTerminalId":null,
+                                                "lastActivityAt":last_activity_at,
+                                                "appVisible":app_visible,
+                                            })).await;
+                                            continue;
                                         }
                                         if let Command::Open(id)=command {
                                             session.begin_view(id,&view_cancel,&view_events,&mut view_tasks);
@@ -305,16 +356,18 @@ pub fn start(runtime: &tokio::runtime::Handle, config: ConnectionConfig) -> Work
                                         session.dirty=true;Ok(())
                                     },
                                     _=usage_timer.tick(),if supports_usage=>{
-                                        let snapshot=if usage_sources {
-                                            crate::usage::load_summary(&connection.rpc,usage_events.resubscribe()).await
-                                        } else {
-                                            crate::usage::load_legacy_summary(&connection.rpc).await
-                                        };
-                                        if let Ok(snapshot)=snapshot
-                                            && session.state.usage.sources!=snapshot.sources {
-                                            session.state.usage=snapshot;
-                                            updates_tx.send_replace(session.state.clone());
-                                        }
+                                        let rpc=connection.rpc.clone();
+                                        let stream=usage_events.resubscribe();
+                                        usage_tasks.spawn(async move {
+                                            if usage_sources {
+                                                match crate::usage::load_summary(&rpc,stream).await {
+                                                    Ok(snapshot) if !snapshot.sources.is_empty() => Ok(snapshot),
+                                                    _ => crate::usage::load_legacy_summary(&rpc).await,
+                                                }
+                                            } else {
+                                                crate::usage::load_legacy_summary(&rpc).await
+                                            }
+                                        });
                                         Ok(())
                                     },
                                     event=connection.events.recv()=>{
@@ -358,7 +411,8 @@ pub fn start(runtime: &tokio::runtime::Handle, config: ConnectionConfig) -> Work
                                         || current.submitted_draft!=next.submitted_draft
                                         || current.rejected_draft!=next.rejected_draft
                                         || current.share.as_ref().map(|s|&s.url)!=next.share.as_ref().map(|s|&s.url)
-                                        || current.uploaded_file.as_ref().map(|u|&u.1.id)!=next.uploaded_file.as_ref().map(|u|&u.1.id) {
+                                        || current.uploaded_file.as_ref().map(|u|&u.1.id)!=next.uploaded_file.as_ref().map(|u|&u.1.id)
+                                        || current.attention != next.attention {
                                         *current=next.clone(); true
                                     } else { false }
                                 });
@@ -437,7 +491,7 @@ impl Session {
             );
         }
         self.rpc.request(json!({"type":"session.events.set_subscription.request","events":[
-            "project.update","providers_snapshot_update","agent_permission_request","agent_permission_resolved","status.server_info"]})).await?;
+            "project.update","providers_snapshot_update","agent_permission_request","agent_permission_resolved","agent_attention_required","status.server_info"],"notifications":true})).await?;
         self.refresh().await?;
         if !self.state.active_agent.is_empty() {
             self.observe().await?;
@@ -606,6 +660,49 @@ impl Session {
         } else {
             self.state.agents.push(agent);
         }
+    }
+    fn record_attention(
+        &mut self,
+        agent_id: &str,
+        reason: &str,
+        timestamp: &str,
+        should_notify: bool,
+        notification: &Value,
+    ) {
+        if !should_notify
+            || agent_id.is_empty()
+            || !matches!(reason, "finished" | "error" | "permission")
+        {
+            return;
+        }
+        let title = text(notification, "title");
+        let body = text(notification, "body");
+        let (title, body) = if title.is_empty() {
+            let title = match reason {
+                "permission" => "会话需要权限批准",
+                "error" => "会话出错，需要关注",
+                _ => "会话已完成",
+            };
+            let body = if body.is_empty() {
+                match reason {
+                    "permission" => "需要权限批准",
+                    "error" => "会话执行失败",
+                    _ => "会话已完成",
+                }
+            } else {
+                body
+            };
+            (title, body)
+        } else {
+            (title, body)
+        };
+        self.state.attention = Some(AttentionNotification {
+            agent_id: agent_id.to_string(),
+            reason: reason.to_string(),
+            timestamp: timestamp.to_string(),
+            title: title.to_string(),
+            body: body.to_string(),
+        });
     }
     async fn command(&mut self, command: Command) -> Result<()> {
         match command {
@@ -884,6 +981,22 @@ impl Session {
                 }
                 self.state.view_error.clear();
             }
+            Command::ClientHeartbeat {
+                focused_agent_id,
+                app_visible,
+                last_activity_at,
+            } => {
+                self.rpc
+                    .notify(json!({
+                        "type": "client_heartbeat",
+                        "deviceType": "web",
+                        "focusedAgentId": focused_agent_id,
+                        "focusedTerminalId": null,
+                        "lastActivityAt": last_activity_at,
+                        "appVisible": app_visible,
+                    }))
+                    .await?;
+            }
             Command::Open(_) => bail!("Open must run through the view scheduler"),
             Command::Older => self.sync("before").await?,
             Command::Create {
@@ -964,8 +1077,16 @@ impl Session {
                         wire_attachments.push(wire);
                     }
                 }
+                // Uploaded image attachments are resolved by the daemon into
+                // native image blocks. Sending the same base64 images as well
+                // would make providers receive every image twice.
+                let request_images = if self.state.can_upload_image_attachments {
+                    Vec::new()
+                } else {
+                    images
+                };
                 let mut request = json!({"type":"send_agent_message_request","agentId":self.state.active_agent,
-                    "text":body,"messageId":message_id,"activeTurnBehavior":behavior,"images":images});
+                    "text":body,"messageId":message_id,"activeTurnBehavior":behavior,"images":request_images});
                 if !wire_attachments.is_empty() {
                     request["attachments"] = json!(wire_attachments);
                 }
@@ -978,6 +1099,73 @@ impl Session {
                 }
                 self.state.sent_message = Some(message_id);
                 self.dirty = true;
+            }
+            Command::ProviderSwitch {
+                agent_id,
+                provider,
+                model,
+                text: body,
+                message_id,
+                images,
+                attachments,
+            } => {
+                if !self.state.can_switch_provider {
+                    bail!("主机不支持 Provider 切换，请升级主机");
+                }
+                let images =
+                    tokio::task::spawn_blocking(move || crate::images::encode(&images)).await??;
+                let mut wire_attachments: Vec<Value> =
+                    attachments.iter().map(|a| a.to_wire()).collect();
+                if self.state.can_upload_image_attachments {
+                    for image in &images {
+                        let data = image["data"].as_str().unwrap_or_default();
+                        let bytes = base64::Engine::decode(
+                            &base64::engine::general_purpose::STANDARD,
+                            data,
+                        )
+                        .map_err(|_| anyhow::anyhow!("图片附件编码错误，请重新添加"))?;
+                        let uploaded = crate::uploads::upload_file_bytes(
+                            &self.rpc,
+                            &format!("{}.png", Uuid::new_v4()),
+                            bytes,
+                            "0",
+                        )
+                        .await?;
+                        let mut wire = uploaded.to_wire();
+                        wire["role"] = json!("image");
+                        wire_attachments.push(wire);
+                    }
+                }
+                let request_images = if self.state.can_upload_image_attachments {
+                    Vec::new()
+                } else {
+                    images
+                };
+                let mut request = json!({
+                    "type":"agent.provider.switch.request",
+                    "agentId":agent_id,
+                    "provider":provider,
+                    "text":body,
+                    "messageId":message_id,
+                    "images":request_images,
+                    "attachments":wire_attachments
+                });
+                if let Some(model) = model {
+                    request["model"] = json!(model);
+                }
+                let response = self
+                    .rpc
+                    .request_with_timeout(request, Duration::from_secs(120))
+                    .await?;
+                if response["payload"]["accepted"] != true {
+                    bail!(
+                        "Provider 切换未被接受：{}",
+                        text(&response["payload"], "error")
+                    );
+                }
+                self.state.sent_message = Some(message_id);
+                self.dirty = true;
+                self.sync("after").await?;
             }
             Command::UploadFile {
                 file_name,
@@ -1086,6 +1274,15 @@ impl Session {
         match text(&message, "type") {
             "native.disconnected" => bail!("{}", text(&message, "reason")),
             "agent_stream" => {
+                if p["event"]["type"] == "attention_required" {
+                    self.record_attention(
+                        text(p, "agentId"),
+                        text(&p["event"], "reason"),
+                        text(&p["event"], "timestamp"),
+                        p["event"]["shouldNotify"] == true,
+                        &p["event"]["notification"],
+                    );
+                }
                 if text(p, "agentId") == self.state.active_agent {
                     self.dirty = true;
                 }
@@ -1146,6 +1343,15 @@ impl Session {
             "providers_snapshot_update" => {
                 self.views.invalidate_models();
                 self.state.providers = array(p, "entries");
+            }
+            "agent_attention_required" => {
+                self.record_attention(
+                    text(p, "agentId"),
+                    text(p, "reason"),
+                    text(p, "timestamp"),
+                    p["shouldNotify"] == true,
+                    &p["notification"],
+                );
             }
             "agent_permission_request" if text(p, "agentId") == self.state.active_agent => {
                 self.state
@@ -1729,6 +1935,34 @@ mod tests {
             .await
             .unwrap();
         until(&worker, |s| !s.busy && s.agents[0]["archivedAt"].is_null()).await;
+        drop(worker);
+        server.abort();
+    }
+    #[tokio::test]
+    async fn attention_events_are_forwarded_once_with_notification_details() {
+        let (worker, _requests, push, server) = fixture("a").await;
+        until(&worker, |s| s.ready).await;
+        push.send(json!({
+            "type": "agent_attention_required",
+            "payload": {
+                "agentId": "a",
+                "reason": "finished",
+                "timestamp": "2026-12-21T12:00:00.000Z",
+                "shouldNotify": true,
+                "notification": {
+                    "title": "Agent finished",
+                    "body": "Done",
+                    "data": {"agentId": "a", "reason": "finished"}
+                }
+            }
+        }))
+        .await
+        .unwrap();
+        let state = until(&worker, |s| s.attention.is_some()).await;
+        let attention = state.attention.expect("attention event");
+        assert_eq!(attention.agent_id, "a");
+        assert_eq!(attention.timestamp, "2026-12-21T12:00:00.000Z");
+        assert_eq!(attention.body, "Done");
         drop(worker);
         server.abort();
     }

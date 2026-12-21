@@ -48,11 +48,20 @@ pub(super) fn fold_turns(
     while start < entries.len() {
         let mut end = start + 1;
         while end < entries.len() {
-            let a = &entries[end - 1];
             let b = &entries[end];
-            let boundary = match (a.turn_id.as_deref(), b.turn_id.as_deref()) {
-                (Some(a), Some(b)) => a != b,
-                _ => matches!(text(&b.item, "type"), "user_message" | "provider_switch"),
+            // A daemon can assign a fresh turn id to each tool call in one
+            // response. Keep those calls in the same visible work section so
+            // a burst of shell commands is represented by one summary row.
+            // User messages and provider switches remain hard boundaries.
+            let boundary = if text(&b.item, "type") == "provider_switch" {
+                true
+            } else if text(&b.item, "type") == "user_message" {
+                match (entries[end - 1].turn_id.as_deref(), b.turn_id.as_deref()) {
+                    (Some(previous), Some(current)) => previous != current,
+                    _ => true,
+                }
+            } else {
+                false
             };
             if boundary {
                 break;
@@ -60,13 +69,12 @@ pub(super) fn fold_turns(
             end += 1;
         }
         // Partial history and running turns never hide their current work.
-        if text(&entries[start].item, "type") == "user_message"
-            && (end < entries.len() || !active)
-            && let Some(reply) = (start + 1..end)
+        if text(&entries[start].item, "type") == "user_message" {
+            let reply = (start + 1..end)
                 .rev()
-                .find(|&i| text(&entries[i].item, "type") == "assistant_message")
-        {
-            let work: Vec<_> = (start + 1..reply)
+                .find(|&i| text(&entries[i].item, "type") == "assistant_message");
+            let work_end = reply.unwrap_or(end);
+            let work: Vec<_> = (start + 1..work_end)
                 .filter(|&i| {
                     matches!(
                         text(&entries[i].item, "type"),
@@ -74,17 +82,29 @@ pub(super) fn fold_turns(
                     )
                 })
                 .collect();
-            if !work.is_empty() {
+            let tools = work
+                .iter()
+                .filter(|&&i| text(&entries[i].item, "type") == "tool_call")
+                .count();
+            // Completed turns keep the existing whole-turn summary. For the
+            // active turn, fold a burst of shell/tool calls once it reaches
+            // four items, while leaving the latest call visible so progress
+            // remains apparent.
+            let completed = end < entries.len() || !active;
+            let fold_active_tools = !completed && tools >= 4;
+            if !work.is_empty() && (reply.is_some() && completed || fold_active_tools) {
                 let key = entries[start].key();
-                let tools = work
-                    .iter()
-                    .filter(|&&i| text(&entries[i].item, "type") == "tool_call")
-                    .count();
                 result
                     .summaries
                     .insert(start, (key.clone(), work.len(), tools));
                 if !expanded.contains(&key) {
-                    result.hidden.extend(work);
+                    if fold_active_tools {
+                        result
+                            .hidden
+                            .extend(work.iter().copied().take(work.len() - 1));
+                    } else {
+                        result.hidden.extend(work);
+                    }
                 }
             }
         }
@@ -92,6 +112,53 @@ pub(super) fn fold_turns(
     }
     result
 }
+
+pub(super) fn fold_shell_calls(
+    entries: &[Arc<TimelineEntry>],
+    expanded: &HashSet<String>,
+) -> FoldedTurns {
+    let mut result = FoldedTurns::default();
+    let mut index = 0;
+    while index < entries.len() {
+        let is_shell = text(&entries[index].item, "type") == "tool_call"
+            && text(&entries[index].item, "name") == "shell";
+        if !is_shell {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < entries.len()
+            && text(&entries[index].item, "type") == "tool_call"
+            && text(&entries[index].item, "name") == "shell"
+        {
+            index += 1;
+        }
+        let count = index - start;
+        if count < 2 {
+            continue;
+        }
+        let key = entries[start].key();
+        result.summaries.insert(start, (key.clone(), count, count));
+        if !expanded.contains(&key) {
+            result.hidden.extend((start + 1)..index);
+        }
+    }
+    result
+}
+
+pub(super) fn fold_for_display(
+    entries: &[Arc<TimelineEntry>],
+    active: bool,
+    expanded: &HashSet<String>,
+    display: ChatDisplay,
+) -> FoldedTurns {
+    match display {
+        ChatDisplay::CollapseTurns => fold_turns(entries, active, expanded),
+        ChatDisplay::CollapseToolCalls => fold_shell_calls(entries, expanded),
+        ChatDisplay::Full => FoldedTurns::default(),
+    }
+}
+
 pub(super) fn settings_picker(
     items: &[(&str, &str)],
     value: &str,
@@ -115,15 +182,12 @@ pub(super) fn settings_picker(
 }
 impl Desktop {
     pub(super) fn refresh_chat_layout(&mut self, cx: &mut Context<Self>) {
-        self.folded_turns = if self.settings.chat.display == ChatDisplay::CollapseTurns {
-            fold_turns(
-                &self.state.timeline.entries,
-                transcript::is_active(&self.state),
-                &self.expanded_turns,
-            )
-        } else {
-            FoldedTurns::default()
-        };
+        self.folded_turns = fold_for_display(
+            &self.state.timeline.entries,
+            transcript::is_active(&self.state),
+            &self.expanded_turns,
+            self.settings.chat.display,
+        );
         let count = self.state.timeline.entries.len();
         self.list.splice(0..count, count);
         cx.notify();
@@ -299,6 +363,9 @@ impl Desktop {
         };
         let key = key.clone();
         let open = self.expanded_turns.contains(&key);
+        let shell_summary = self.state.timeline.entries.get(index).is_some_and(|entry| {
+            text(&entry.item, "type") == "tool_call" && text(&entry.item, "name") == "shell"
+        });
         div()
             .mt_2()
             .child(
@@ -310,7 +377,11 @@ impl Desktop {
                     } else {
                         IconName::ChevronRight
                     })
-                    .label(format!("工作过程 · {steps} 步 · {tools} 次工具调用"))
+                    .label(if shell_summary {
+                        format!("Shell 调用 · {tools} 次")
+                    } else {
+                        format!("工作过程 · {steps} 步 · {tools} 次工具调用")
+                    })
                     .accessibility_label(if open {
                         "收起工作过程"
                     } else {
@@ -328,7 +399,7 @@ impl Desktop {
 }
 #[cfg(test)]
 mod tests {
-    use super::{details_open, fold_turns, key_action};
+    use super::{details_open, fold_for_display, fold_shell_calls, fold_turns, key_action};
     use crate::config::{ChatDisplay, ChatSettings, SendShortcut, Settings};
     use paseo_native_client::controller::SendBehavior;
     use paseo_native_protocol::{TimelineEntry, json};
@@ -374,12 +445,68 @@ mod tests {
         );
     }
     #[test]
+    fn groups_tool_calls_even_when_daemon_changes_turn_id_per_call() {
+        let entries = entries(&[
+            ("user_message", "request"),
+            ("tool_call", "shell-1"),
+            ("tool_call", "shell-2"),
+            ("tool_call", "shell-3"),
+            ("tool_call", "shell-4"),
+        ]);
+        let folded = fold_turns(&entries, true, &HashSet::new());
+        assert_eq!(folded.hidden, HashSet::from([1, 2, 3]));
+        assert_eq!(
+            folded.summaries.get(&0).map(|(_, _, tools)| *tools),
+            Some(4)
+        );
+    }
+    #[test]
+    fn collapses_only_adjacent_shell_calls() {
+        let entries = [
+            ("assistant_message", "reply", ""),
+            ("tool_call", "shell", "one"),
+            ("tool_call", "shell", "two"),
+            ("tool_call", "apply_patch", "patch"),
+            ("tool_call", "shell", "three"),
+            ("tool_call", "shell", "four"),
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, (kind, name, message_id))| {
+            Arc::new(TimelineEntry {
+                item: json!({"type": kind, "name": name, "messageId": message_id}),
+                seq_start: i as u64,
+                seq_end: i as u64,
+                timestamp: String::new(),
+                turn_id: None,
+            })
+        })
+        .collect::<Vec<_>>();
+        let folded = fold_shell_calls(&entries, &HashSet::new());
+        assert_eq!(folded.hidden, HashSet::from([2, 5]));
+        assert!(folded.summaries.contains_key(&1));
+        assert!(folded.summaries.contains_key(&4));
+        assert_eq!(
+            fold_for_display(
+                &entries,
+                false,
+                &HashSet::new(),
+                ChatDisplay::CollapseToolCalls
+            )
+            .hidden,
+            folded.hidden
+        );
+    }
+    #[test]
     fn shortcuts_match_web_and_preserve_shift_newline_and_legacy_disable() {
         let mut s = Settings::default();
-        assert_eq!(key_action(&s, false, false, false, true), None);
+        assert_eq!(
+            key_action(&s, false, false, false, true),
+            Some(SendBehavior::Queue)
+        );
         assert_eq!(
             key_action(&s, true, false, false, true),
-            Some(SendBehavior::Queue)
+            Some(SendBehavior::Interrupt)
         );
         s.chat.send_shortcut = Some(SendShortcut::Enter);
         assert_eq!(
@@ -399,7 +526,7 @@ mod tests {
         assert_eq!(key_action(&s, false, false, true, true), None);
         s.chat.send_shortcut = None;
         s.ctrl_enter_send = false;
-        assert_eq!(key_action(&s, true, false, false, true), None);
+        assert_eq!(key_action(&s, false, false, false, true), None);
     }
     #[test]
     fn reasoning_preference_is_independent_of_tool_defaults_and_manual_override() {

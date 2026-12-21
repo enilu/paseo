@@ -133,15 +133,17 @@ impl Desktop {
             });
         let mut row = div().flex().flex_wrap().gap_2().mb_2();
         if let Some(images) = images {
-            for image in images {
+            let message_id = text(item, "clientMessageId");
+            for (index, image) in images.iter().enumerate() {
                 let path = image.path.clone();
                 let preview_id = SharedString::from(format!(
-                    "open-image-{}",
-                    image
-                        .path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("x")
+                    "open-image-{}-{}",
+                    if message_id.is_empty() {
+                        text(item, "messageId")
+                    } else {
+                        message_id
+                    },
+                    index
                 ));
                 row = row.child(
                     div()
@@ -523,12 +525,12 @@ impl Desktop {
         let images = item.images;
         let attachments = item.attachments;
         self.composer
-            .update(cx, |s, cx| s.set_value(text, window, cx));
+            .update(cx, |s, cx| s.set_value(text.clone(), window, cx));
         if !images.is_empty() {
-            self.images.insert(target.clone(), images);
+            self.images.insert(target.clone(), images.clone());
         }
         if !attachments.is_empty() {
-            self.attachments.insert(target, attachments);
+            self.attachments.insert(target.clone(), attachments.clone());
         }
         self.persist_images();
         self.persist_attachments();
@@ -562,23 +564,77 @@ impl Desktop {
             cx.notify();
             return;
         }
+        // The composer has its attachments keyed by agent. Swapping a queued
+        // item into a non-empty composer would merge attachments and the
+        // acknowledgement path would clear the user's draft. Keep the draft
+        // intact and ask the user to send or clear it first.
+        if !self.composer.read(cx).value().trim().is_empty()
+            || !self.current_images().is_empty()
+            || !self.current_attachments().is_empty()
+        {
+            self.local_error = "请先发送或清空当前输入，再立即发送排队消息".into();
+            self.queued_messages
+                .entry(key.to_string())
+                .or_default()
+                .insert(0, item);
+            cx.notify();
+            return;
+        }
+        if !self.state.ready
+            || self.state.busy
+            || self.state.active_agent.is_empty()
+            || self
+                .state
+                .agents
+                .iter()
+                .any(|a| text(a, "id") == self.state.active_agent && a["archivedAt"].is_string())
+        {
+            self.local_error = "当前会话暂时无法发送排队消息".into();
+            self.queued_messages
+                .entry(key.to_string())
+                .or_default()
+                .insert(0, item);
+            cx.notify();
+            return;
+        }
         let target = self.image_key();
         let text = item.text;
         let images = item.images;
         let attachments = item.attachments;
         self.composer
-            .update(cx, |s, cx| s.set_value(text, window, cx));
+            .update(cx, |s, cx| s.set_value(text.clone(), window, cx));
         if !images.is_empty() {
-            self.images.insert(target.clone(), images);
+            self.images.insert(target.clone(), images.clone());
         }
         if !attachments.is_empty() {
-            self.attachments.insert(target, attachments);
+            self.attachments.insert(target.clone(), attachments.clone());
         }
         self.send_with_behavior(
             paseo_native_client::controller::SendBehavior::Interrupt,
             window,
             cx,
         );
+        if self.pending_send.is_none() {
+            // `send_with_behavior` can decline without dispatching (for
+            // example after a reconnect race). Restore the queue item rather
+            // than silently dropping it.
+            self.composer
+                .update(cx, |s, cx| s.set_value("", window, cx));
+            self.clear_images(&target);
+            self.clear_attachments(&target);
+            self.queued_messages
+                .entry(key.to_string())
+                .or_default()
+                .insert(
+                    0,
+                    QueuedComposerMessage {
+                        id: item_id.to_string(),
+                        text,
+                        images,
+                        attachments,
+                    },
+                );
+        }
         cx.notify();
     }
     fn import_images(&mut self, sources: Vec<Source>, window: &mut Window, cx: &mut Context<Self>) {

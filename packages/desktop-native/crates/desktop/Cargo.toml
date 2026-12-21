@@ -26,3 +26,6 @@ unicode-segmentation = "1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tauri-winrt-notification = "=0.8.1"
 
+[build-dependencies]
+embed-resource = "=3.0.12"
+

@@ -1,5 +1,8 @@
 use crate::config::Settings;
 use crate::theme::*;
+use gpui_kit::component::popover::Popover;
+use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::select::SelectGroup;
 use gpui_kit::component::{
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
@@ -14,7 +17,7 @@ use gpui_kit::component::{
     menu::{DropdownMenu, PopupMenuItem},
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
-use paseo_native_client::{Command, ConnectionConfig, Snapshot, Worker};
+use paseo_native_client::{AttentionNotification, Command, ConnectionConfig, Snapshot, Worker};
 use paseo_native_protocol::{Value, json, text};
 use std::{
     collections::{HashMap, HashSet},
@@ -45,12 +48,18 @@ use conversation::{draft_key, load_drafts, share_base_for};
 use settings::SettingsSection;
 
 type Picker = Entity<SelectState<SearchableVec<Choice>>>;
+type GroupPicker = Entity<SelectState<SearchableVec<SelectGroup<Choice>>>>;
 #[derive(Clone)]
 pub(super) struct QueuedComposerMessage {
     pub id: String,
     pub text: String,
     pub images: Vec<paseo_native_client::images::ComposerImage>,
     pub attachments: Vec<paseo_native_client::uploads::UploadedAttachment>,
+}
+#[derive(Clone)]
+pub(super) struct StagedProviderSwitch {
+    pub provider: String,
+    pub model: String,
 }
 #[derive(Clone)]
 pub(super) struct HoverSummaryCard {
@@ -85,9 +94,10 @@ pub struct Desktop {
     current_model: Picker,
     current_mode: Picker,
     current_thinking: Picker,
-    toolbar_model: Picker,
-    toolbar_mode: Picker,
-    toolbar_thinking: Picker,
+    toolbar_model: GroupPicker,
+    toolbar_mode: GroupPicker,
+    toolbar_thinking: GroupPicker,
+    model_picker_search: Entity<InputState>,
     chat_shortcut: Picker,
     chat_behavior: Picker,
     chat_display: Picker,
@@ -151,11 +161,15 @@ pub struct Desktop {
     attachments: HashMap<String, Vec<paseo_native_client::uploads::UploadedAttachment>>,
     uploads_pending: HashSet<String>,
     queued_messages: HashMap<String, Vec<QueuedComposerMessage>>,
+    staged_provider_switch: Option<StagedProviderSwitch>,
+    model_picker_open: bool,
+    model_picker_provider: String,
     image_preview: Option<PathBuf>,
     attention_notified: HashMap<String, i64>,
     hover_card: Option<HoverSummaryCard>,
     image_processing: Option<String>,
     image_task: Option<Task<()>>,
+    notification_task: Option<Task<()>>,
     settings_page: bool,
     settings_section: SettingsSection,
     local_error: String,
@@ -313,11 +327,22 @@ impl Desktop {
             window,
             cx,
         );
-        let toolbar_model = picker(window, cx);
-        let toolbar_mode = cx
-            .new(|cx| SelectState::new(SearchableVec::new(Vec::<Choice>::new()), None, window, cx));
-        let toolbar_thinking = cx
-            .new(|cx| SelectState::new(SearchableVec::new(Vec::<Choice>::new()), None, window, cx));
+        let group_picker = |window: &mut Window, cx: &mut Context<Desktop>| {
+            cx.new(|cx| {
+                SelectState::new(
+                    SearchableVec::new(Vec::<SelectGroup<Choice>>::new()),
+                    None,
+                    window,
+                    cx,
+                )
+                .searchable(true)
+            })
+        };
+        let toolbar_model = group_picker(window, cx);
+        let toolbar_mode = group_picker(window, cx);
+        let toolbar_thinking = group_picker(window, cx);
+        let model_picker_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索模型名称或 ID…"));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索项目或会话…"));
         let rename = cx.new(|cx| InputState::new(window, cx).placeholder("会话名称"));
         let background_slider = cx.new(|cx| {
@@ -513,7 +538,11 @@ impl Desktop {
             subscriptions.push(cx.subscribe_in(
                 control,
                 window,
-                move |this, _, event: &SelectEvent<SearchableVec<Choice>>, window, cx| {
+                move |this,
+                      _,
+                      event: &SelectEvent<SearchableVec<SelectGroup<Choice>>>,
+                      window,
+                      cx| {
                     let SelectEvent::Confirm(value) = event;
                     this.apply_toolbar_choice(field, value.clone().unwrap_or_default(), window, cx);
                 },
@@ -525,6 +554,15 @@ impl Desktop {
             |this, _, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                     this.commit_sidebar_rename(cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &model_picker_search,
+            window,
+            |_, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
                 }
             },
         ));
@@ -620,6 +658,7 @@ impl Desktop {
             toolbar_model,
             toolbar_mode,
             toolbar_thinking,
+            model_picker_search,
             chat_shortcut,
             chat_behavior,
             chat_display,
@@ -663,11 +702,15 @@ impl Desktop {
             },
             uploads_pending: HashSet::new(),
             queued_messages: HashMap::new(),
+            staged_provider_switch: None,
+            model_picker_open: false,
+            model_picker_provider: String::new(),
             image_preview: None,
             attention_notified: HashMap::new(),
             hover_card: None,
             image_processing: None,
             image_task: None,
+            notification_task: None,
             drafts: if preview || temporary_endpoint.is_some() {
                 HashMap::new()
             } else {
@@ -697,6 +740,41 @@ impl Desktop {
             this.settings_page = false;
             this.connect(window, cx);
         } // Offline UI benchmark, no daemon involved.
+        this.notification_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let mut last_heartbeat = std::time::Instant::now()
+                .checked_sub(std::time::Duration::from_secs(10))
+                .unwrap_or_else(std::time::Instant::now);
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(250))
+                    .await;
+                if last_heartbeat.elapsed() >= std::time::Duration::from_secs(5) {
+                    last_heartbeat = std::time::Instant::now();
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        if this.state.ready {
+                            this.dispatch(
+                                Command::ClientHeartbeat {
+                                    focused_agent_id: (!this.state.active_agent.is_empty())
+                                        .then(|| this.state.active_agent.clone()),
+                                    app_visible: window.is_window_active(),
+                                    last_activity_at: chrono::Utc::now().to_rfc3339(),
+                                },
+                                cx,
+                            );
+                        }
+                    });
+                }
+                let activated = crate::notify::take_activated_agents();
+                if activated.is_empty() {
+                    continue;
+                }
+                let _ = this.update_in(cx, |this, window, cx| {
+                    for agent_id in activated {
+                        this.open_notification_agent(&agent_id, window, cx);
+                    }
+                });
+            }
+        }));
         this
     }
     fn apply_window_background(&self, window: &mut Window) {
@@ -971,7 +1049,10 @@ impl Desktop {
         let priority = matches!(command, Command::Stop(_) | Command::Permission { .. });
         let sharing = matches!(command, Command::Share { .. });
         let cancel_share = matches!(command, Command::CancelShare);
-        let background_read = matches!(command, Command::Outline | Command::Providers(_));
+        let background_read = matches!(
+            command,
+            Command::Outline | Command::Providers(_) | Command::ClientHeartbeat { .. }
+        );
         if let Command::Open(id) = command {
             if !self.state.ready || (self.state.busy && !self.state.view_loading) {
                 return;
@@ -1248,6 +1329,7 @@ impl Desktop {
                 .iter()
                 .find(|a| text(a, "id") == state.active_agent);
             [
+                "provider",
                 "model",
                 "currentModeId",
                 "thinkingOptionId",
@@ -1298,18 +1380,29 @@ impl Desktop {
             .or_else(|| {
                 (self.pending_fork.is_some() && !state.connected).then(|| state.error.clone())
             });
-        self.detect_attention_notifications(&state);
+        if self.state.attention != state.attention
+            && let Some(attention) = state.attention.as_ref()
+        {
+            self.handle_attention_notification(attention);
+        }
+        if switched {
+            self.staged_provider_switch = None;
+        }
         self.state = state;
+        if let Some(staged) = &self.staged_provider_switch {
+            let current_agent = self.current_agent();
+            let provider = text(&current_agent, "provider");
+            if provider == staged.provider {
+                self.staged_provider_switch = None;
+            }
+        }
         if switched || timing_changed {
-            let folds = if self.settings.chat.display == crate::config::ChatDisplay::CollapseTurns {
-                chat_preferences::fold_turns(
-                    &self.state.timeline.entries,
-                    transcript::is_active(&self.state),
-                    &self.expanded_turns,
-                )
-            } else {
-                Default::default()
-            };
+            let folds = chat_preferences::fold_for_display(
+                &self.state.timeline.entries,
+                transcript::is_active(&self.state),
+                &self.expanded_turns,
+                self.settings.chat.display,
+            );
             if folds.hidden != self.folded_turns.hidden {
                 let count = self.state.timeline.entries.len();
                 self.list.splice(0..count, count);
@@ -1464,6 +1557,7 @@ impl Desktop {
                 "running" | "initializing"
             ) || !self.state.permissions.is_empty());
         if running
+            && self.staged_provider_switch.is_none()
             && behavior == paseo_native_client::controller::SendBehavior::Queue
             && self.state.can_queue
             && self.pending_send.is_none()
@@ -1524,16 +1618,31 @@ impl Desktop {
             self.receive(state, window, cx);
             return;
         }
-        self.dispatch(
-            Command::Send {
-                images: self.current_images(),
-                attachments,
-                text: body,
-                message_id: id,
-                behavior,
-            },
-            cx,
-        );
+        if let Some(staged) = self.staged_provider_switch.clone() {
+            self.dispatch(
+                Command::ProviderSwitch {
+                    agent_id: self.state.active_agent.clone(),
+                    provider: staged.provider,
+                    model: (!staged.model.is_empty()).then_some(staged.model),
+                    images: self.current_images(),
+                    attachments,
+                    text: body,
+                    message_id: id,
+                },
+                cx,
+            );
+        } else {
+            self.dispatch(
+                Command::Send {
+                    images: self.current_images(),
+                    attachments,
+                    text: body,
+                    message_id: id,
+                    behavior,
+                },
+                cx,
+            );
+        }
         if !self.state.busy {
             self.pending_send = None;
         }
@@ -1626,6 +1735,25 @@ impl Desktop {
         };
         let key = entry.key();
         let kind = text(&entry.item, "type");
+        if kind == "tool_call"
+            && self.folded_turns.summaries.contains_key(&index)
+            && !self.expanded_turns.contains(&key)
+        {
+            return div()
+                .id(SharedString::from(key))
+                .w_full()
+                .px_6()
+                .py_1()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(800.))
+                        .child(self.turn_summary(index, cx)),
+                )
+                .into_any_element();
+        }
         let body = entry.body();
         let user = kind == "user_message";
         let assistant = kind == "assistant_message";
@@ -1644,8 +1772,8 @@ impl Desktop {
             .w_full()
             .min_w_0()
             .max_w(px(if user { 660. } else { 800. }))
-            .text_size(px(15.))
-            .line_height(relative(1.65))
+            .text_size(px(if tool { 14. } else { 15. }))
+            .line_height(relative(if tool { 1.25 } else { 1.65 }))
             .when(user, |r| {
                 r.px_4()
                     .py_3()
@@ -1653,7 +1781,7 @@ impl Desktop {
                     .bg(self.surface(HOVER, 0.86))
             })
             .when(tool, |r| {
-                r.px_2()
+                r.px_1()
                     .rounded_md()
                     .when(expanded, |r| r.py(px(4.)).bg(self.surface(SURFACE, 0.65)))
             });
@@ -1685,8 +1813,8 @@ impl Desktop {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .line_height(px(20.))
+                    .gap_1()
+                    .line_height(px(18.))
                     .when(!tool || expanded, |r| r.mb(px(6.)))
                     .when(tool, |r| {
                         r.child(
@@ -1698,7 +1826,7 @@ impl Desktop {
                                 })
                                 .ghost()
                                 .small()
-                                .size(px(24.))
+                                .size(px(20.))
                                 .accessibility_label(if expanded {
                                     "收起详情"
                                 } else {
@@ -1719,18 +1847,20 @@ impl Desktop {
                             .text_color(rgb(MUTED))
                             .child(title),
                     )
-                    .child(
-                        Button::new(("copy", index))
-                            .icon(IconName::Copy)
-                            .ghost()
-                            .small()
-                            .size(px(24.))
-                            .accessibility_label("复制消息")
-                            .tooltip("复制消息")
-                            .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
-                            }),
-                    ),
+                    .when(!tool || expanded, |row| {
+                        row.child(
+                            Button::new(("copy", index))
+                                .icon(IconName::Copy)
+                                .ghost()
+                                .small()
+                                .size(px(20.))
+                                .accessibility_label("复制消息")
+                                .tooltip("复制消息")
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                                }),
+                        )
+                    }),
             );
         }
         if !tool || expanded {
@@ -1782,8 +1912,8 @@ impl Desktop {
             .w_full()
             .px_6()
             .when(tool, |r| {
-                r.pt(px(if previous_tool { 1. } else { 4. }))
-                    .pb(px(if next_tool { 1. } else { 8. }))
+                r.pt(px(if previous_tool { 0. } else { 2. }))
+                    .pb(px(if next_tool { 0. } else { 4. }))
             })
             .when(!tool, |r| r.pt(px(6.)).pb(px(8.)))
             .flex()
@@ -1808,20 +1938,36 @@ impl Desktop {
     fn permission_card(&mut self, request: Value, cx: &mut Context<Self>) -> AnyElement {
         let id = text(&request, "id").to_string();
         let disabled = self.responding.contains(&id) || !self.state.ready;
+        let command = text(&request["input"], "command");
+        let title = if !text(&request, "title").is_empty() {
+            text(&request, "title").to_string()
+        } else if !command.is_empty() {
+            format!("Run command: {command}")
+        } else if !text(&request, "name").is_empty() {
+            text(&request, "name").to_string()
+        } else {
+            "Permission required".to_string()
+        };
         let mut card = div()
             .p_3()
             .border_1()
             .border_color(rgb(BORDER))
             .rounded_md()
+            .bg(self.surface(SURFACE, 0.72))
             .mb_2()
+            .flex()
+            .flex_col()
+            .gap_2()
             .child(
                 div()
+                    .text_size(px(16.))
                     .font_weight(FontWeight::BOLD)
-                    .child(format!("需要处理 · {}", text(&request, "name"))),
+                    .child(title),
             )
             .child(
                 div()
                     .text_sm()
+                    .text_color(rgb(MUTED))
                     .child(text(&request, "description").to_string()),
             );
         if text(&request, "kind") == "question" {
@@ -1887,24 +2033,107 @@ impl Desktop {
                     .on_click(cx.listener(move |this, _, _, cx| this.submit_questions(&r, cx))),
             );
         } else {
+            if !command.is_empty() {
+                card = card.child(
+                    div()
+                        .rounded_md()
+                        .bg(self.surface(PAGE, 0.72))
+                        .p_3()
+                        .text_sm()
+                        .child(format!("$ {command}")),
+                );
+            } else if !request["input"].is_null() {
+                card = card.child(
+                    div()
+                        .rounded_md()
+                        .bg(self.surface(PAGE, 0.72))
+                        .p_3()
+                        .text_sm()
+                        .child(serde_json::to_string_pretty(&request["input"]).unwrap_or_default()),
+                );
+            }
             card = card.child(
                 div()
+                    .mt_1()
                     .text_sm()
-                    .child(serde_json::to_string_pretty(&request["input"]).unwrap_or_default()),
+                    .text_color(rgb(MUTED))
+                    .child("你想如何继续？"),
             );
-            let mut actions = div().flex().flex_wrap().gap_2().mt_2();
+            let mut actions = div().flex().items_center().flex_wrap().gap_2().mt_1();
             if let Some(items) = request["actions"].as_array().filter(|a| !a.is_empty()) {
+                let has_deny = items
+                    .iter()
+                    .any(|action| text(action, "behavior") == "deny");
+                if !has_deny {
+                    let r = request.clone();
+                    actions = actions.child(
+                        Button::new(SharedString::from(format!("deny-{id}")))
+                            .icon(IconName::Close)
+                            .label("拒绝")
+                            .secondary()
+                            .small()
+                            .disabled(disabled)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.respond(
+                                    &r,
+                                    json!({"behavior":"deny","message":"User declined"}),
+                                    cx,
+                                )
+                            })),
+                    );
+                }
                 for action in items {
                     let r = request.clone();
                     let action = action.clone();
-                    actions=actions.child(Button::new(SharedString::from(format!("{id}-{}",text(&action,"id")))).label(text(&action,"label").to_string()).disabled(disabled)
-                        .on_click(cx.listener(move |this,_,_,cx|this.respond(&r,json!({"behavior":action["behavior"],"selectedActionId":action["id"]}),cx))));
+                    let allow = text(&action, "behavior") == "allow";
+                    actions = actions.child(
+                        Button::new(SharedString::from(format!(
+                            "{id}-{}",
+                            text(&action, "id")
+                        )))
+                        .icon(if allow {
+                            IconName::Check
+                        } else {
+                            IconName::Close
+                        })
+                        .label(text(&action, "label").to_string())
+                        .when(allow, |button| button.primary())
+                        .when(!allow, |button| button.secondary())
+                        .small()
+                        .disabled(disabled)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.respond(
+                                &r,
+                                json!({"behavior":action["behavior"],"selectedActionId":action["id"]}),
+                                cx,
+                            )
+                        })),
+                    );
                 }
             } else {
                 let r = request.clone();
                 actions = actions.child(
                     Button::new(SharedString::from(format!("allow-{id}")))
-                        .label("本次允许")
+                        .icon(IconName::Close)
+                        .label("拒绝")
+                        .secondary()
+                        .small()
+                        .disabled(disabled)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.respond(
+                                &r,
+                                json!({"behavior":"deny","message":"User declined"}),
+                                cx,
+                            )
+                        })),
+                );
+                let r = request.clone();
+                actions = actions.child(
+                    Button::new(SharedString::from(format!("accept-{id}")))
+                        .icon(IconName::Check)
+                        .label("接受")
+                        .primary()
+                        .small()
                         .disabled(disabled)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.respond(&r, json!({"behavior":"allow"}), cx)
@@ -1913,96 +2142,62 @@ impl Desktop {
             }
             card = card.child(actions);
         }
-        let r = request.clone();
-        card = card.child(
-            Button::new(SharedString::from(format!("deny-{id}")))
-                .label("拒绝 / 取消")
-                .disabled(disabled)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.respond(&r, json!({"behavior":"deny","message":"User declined"}), cx)
-                })),
-        );
         if self.responding.contains(&id) {
             card = card.child("已发送，等待 daemon 确认；可刷新核对。");
         }
         card.into_any_element()
     }
-    /// Mirrors the original client's OS notifications: when an agent the user
-    /// is not currently looking at finishes, errors, or asks for permission,
-    /// raise a Windows toast once per event.
-    fn detect_attention_notifications(&mut self, state: &Snapshot) {
+    /// The daemon emits one attention event per task. Its `shouldNotify`
+    /// decision already accounts for the focused agent and app visibility, so
+    /// the native client only needs stable event deduplication here.
+    fn handle_attention_notification(&mut self, attention: &AttentionNotification) {
+        let event_key = format!(
+            "{}:{}:{}",
+            attention.agent_id, attention.reason, attention.timestamp
+        );
+        if self.attention_notified.contains_key(&event_key) {
+            return;
+        }
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
             .unwrap_or(0);
-        for agent in &state.agents {
-            let id = text(agent, "id").to_string();
-            let old_status = self
-                .state
-                .agents
-                .iter()
-                .find(|a| text(a, "id") == id)
-                .map(|a| text(a, "status").to_string())
-                .unwrap_or_default();
-            let new_status = text(agent, "status").to_string();
-            let was_running = matches!(old_status.as_str(), "running" | "initializing");
-            let permission_request = state
-                .permissions
-                .iter()
-                .find(|p| text(p, "agentId") == id)
-                .cloned();
-            let reason = if was_running && !permission_request.is_some() {
-                match new_status.as_str() {
-                    "needs_input" | "waiting" => Some("permission"),
-                    "failed" | "error" => Some("error"),
-                    "idle" | "done" => Some("finished"),
-                    _ => None,
-                }
-            } else if !self.state.permissions.is_empty() && permission_request.is_some() {
-                Some("permission")
-            } else {
-                None
-            };
-            let Some(reason) = reason else { continue };
-            // Only notify for agents away from the current view, like the original.
-            if id == self.state.active_agent && self.active_draft().is_none() {
-                continue;
-            }
-            if let Some(last) = self.attention_notified.get(&id)
-                && *last >= now_ms
-            {
-                continue;
-            }
-            self.attention_notified.insert(id.clone(), now_ms);
-            let title = match reason {
-                "permission" => "会话需要权限批准",
-                "error" => "会话出错，需要关注",
-                _ => "会话已完成",
-            };
-            let body = match reason {
-                "permission" => permission_request
-                    .as_ref()
-                    .map(|p| text(p, "description").to_string())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| text(agent, "title").to_string()),
-                _ => {
-                    let latest = state
-                        .timeline
-                        .entries
-                        .iter()
-                        .rev()
-                        .find(|e| text(&e.item, "type") == "assistant_message")
-                        .map(|e| e.body());
-                    let preview: String = latest.unwrap_or_default().chars().take(120).collect();
-                    if preview.trim().is_empty() {
-                        text(agent, "title").to_string()
-                    } else {
-                        preview
-                    }
-                }
-            };
-            let _ = crate::notify::send_toast(title, &body);
+        self.attention_notified.insert(event_key, now_ms);
+        if let Err(error) =
+            crate::notify::send_toast(&attention.title, &attention.body, &attention.agent_id)
+        {
+            tracing::warn!(%error, agent_id = %attention.agent_id, "无法显示会话通知");
         }
+    }
+    fn open_notification_agent(
+        &mut self,
+        agent_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The daemon event carries the canonical agent id. It can arrive
+        // before the next directory refresh, so do not discard it merely
+        // because the local snapshot has not listed the agent yet.
+        let target = if agent_id.trim().is_empty() {
+            self.open_tabs.first().cloned()
+        } else {
+            Some(agent_id.to_string())
+        };
+        if let Some(target) = target {
+            // A notification is an explicit navigation request. Do not send
+            // it through the normal command guard, which rejects tab changes
+            // while another agent is busy.
+            if self.state.ready
+                && let Some(worker) = &self.worker
+            {
+                worker.views.send_replace(Some(target));
+                self.state.busy = true;
+                self.state.view_loading = true;
+                self.local_error.clear();
+            }
+        }
+        window.activate_window();
+        cx.notify();
     }
     fn load_stress(&mut self, cx: &mut Context<Self>) {
         let mut timeline = paseo_native_protocol::Timeline::default();

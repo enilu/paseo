@@ -78,8 +78,9 @@ impl Desktop {
     pub(super) fn start_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.new_workspace_draft(window, cx);
     }
-    pub(super) fn usage_bar(&self, _cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn usage_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut row = div()
+            .id("sidebar-usage")
             .w_full()
             .px_3()
             .py(px(8.))
@@ -87,7 +88,21 @@ impl Desktop {
             .border_color(rgb(BORDER).alpha(0.35))
             .flex()
             .items_center()
-            .gap_3();
+            .gap_3()
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open_surface(DialogKind::Usage, window, cx);
+            }));
+        if self.state.usage.sources.is_empty() {
+            return row
+                .child(
+                    Icon::new(IconName::Network)
+                        .size(px(14.))
+                        .text_color(rgb(MUTED)),
+                )
+                .child(div().text_xs().text_color(rgb(MUTED)).child("使用情况"))
+                .into_any_element();
+        }
         for source in &self.state.usage.sources {
             if source.has_error && source.windows.is_empty() {
                 row = row.child(
@@ -111,7 +126,13 @@ impl Desktop {
                 );
                 continue;
             }
-            for window in &source.windows {
+            for (window_index, window) in source.windows.iter().enumerate() {
+                if [window.short_label.as_str(), window.label.as_str()]
+                    .iter()
+                    .any(|value| value.to_ascii_lowercase().contains("rolling"))
+                {
+                    continue;
+                }
                 let Some(percent) = window.used_pct else {
                     continue;
                 };
@@ -134,7 +155,10 @@ impl Desktop {
                         .flex()
                         .items_center()
                         .gap_1()
-                        .id(SharedString::from(format!("usage-{}", source.id)))
+                        .id(SharedString::from(format!(
+                            "usage-{}-{}",
+                            source.id, window_index
+                        )))
                         .tooltip({
                             let source_label = source.label.clone();
                             let window_label = if label.is_empty() {
@@ -306,9 +330,7 @@ impl Desktop {
                     )
                 },
             )
-            .when(!self.state.usage.sources.is_empty(), |column| {
-                column.child(self.usage_bar(cx))
-            })
+            .when(self.state.ready, |column| column.child(self.usage_bar(cx)))
             .child(
                 div()
                     .h(px(44.))

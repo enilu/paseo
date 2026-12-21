@@ -38,6 +38,12 @@ impl Desktop {
                 .filter(|s| !s.is_empty())
                 .unwrap_or("会话");
             let active = *id == self.state.active_agent && self.active_fork_draft.is_none();
+            let running = self
+                .state
+                .agents
+                .iter()
+                .find(|a| text(a, "id") == id)
+                .is_some_and(|a| matches!(text(a, "status"), "running" | "initializing"));
             let select = id.clone();
             let close = id.clone();
             tabs = tabs.child(
@@ -47,6 +53,9 @@ impl Desktop {
                     .items_center()
                     .rounded_md()
                     .when(active, |r| r.bg(rgb(HOVER)))
+                    .when(running, |r| {
+                        r.child(div().size(px(6.)).mr_1().rounded_full().bg(rgb(0x5caaf6)))
+                    })
                     .child(
                         Button::new(SharedString::from(format!("tab-{id}")))
                             .icon(crate::assets::provider_icon(
@@ -57,7 +66,7 @@ impl Desktop {
                                     .map(|a| text(a, "provider"))
                                     .unwrap_or(""),
                             ))
-                            .label(short_title(title, 22))
+                            .label(short_title(title, 8))
                             .tooltip(title.to_string())
                             .ghost()
                             .small()
@@ -135,56 +144,29 @@ impl Desktop {
                     this.open_surface(DialogKind::New, window, cx);
                 })),
         );
-        let others = self
-            .state
-            .agents
-            .iter()
-            .filter(|a| {
-                a["workspaceId"] == current["workspaceId"]
-                    && text(a, "id") != self.state.active_agent
-                    && (self.show_archived || !a["archivedAt"].is_string())
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        if !others.is_empty() {
-            let view = cx.entity().downgrade();
-            tabs = tabs.child(
-                Button::new("other-session-tabs")
-                    .icon(IconName::ChevronDown)
-                    .ghost()
-                    .small()
-                    .tooltip("打开其他会话")
-                    .accessibility_label("打开其他会话")
-                    .disabled(!self.state.ready || self.state.busy)
-                    .dropdown_menu(move |mut menu, _, _| {
-                        for agent in &others {
-                            let view = view.clone();
-                            let id = text(agent, "id").to_string();
-                            let title = text(agent, "title");
-                            menu = menu.item(
-                                PopupMenuItem::new(if title.is_empty() {
-                                    "新会话"
-                                } else {
-                                    title
-                                })
-                                .on_click(move |_, _, cx| {
-                                    let _ = view.update(cx, |this, cx| {
-                                        this.dispatch(Command::Open(id.clone()), cx)
-                                    });
-                                }),
-                            );
-                        }
-                        menu
-                    }),
-            );
-        }
         tabs.into_any_element()
     }
 }
 fn short_title(title: &str, length: usize) -> String {
     if title.chars().count() > length {
-        format!("{}…", title.chars().take(length).collect::<String>())
+        let visible = length.saturating_sub(1);
+        format!("{}…", title.chars().take(visible).collect::<String>())
     } else {
         title.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::short_title;
+
+    #[test]
+    fn tab_title_is_limited_to_eight_characters() {
+        assert_eq!(short_title("abcdefghijk", 8), "abcdefg…");
+        assert_eq!(
+            short_title("上海言溯信息科技有限公司", 8),
+            "上海言溯信息科…"
+        );
+        assert_eq!(short_title("短标题", 8), "短标题");
     }
 }

@@ -160,7 +160,9 @@ impl Connection {
         .await
         .context("Paseo hello timeout")??;
         let (tx, mut rx) = mpsc::channel(64);
-        let (events, event_rx) = broadcast::channel(512);
+        // Keep a generous buffer because timeline/tool bursts can contain many
+        // events while the controller is synchronizing a view or loading usage.
+        let (events, event_rx) = broadcast::channel(4096);
         let task = tokio::spawn(async move {
             let mut pending: HashMap<String, Reply> = HashMap::new();
             let mut heartbeat = tokio::time::interval(Duration::from_secs(20));

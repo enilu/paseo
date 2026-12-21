@@ -9,6 +9,7 @@ pub(super) enum DialogKind {
     Share,
     Details,
     DraftContext,
+    Usage,
 }
 
 pub(super) fn tool(id: impl Into<ElementId>, icon: IconName, label: &'static str) -> Button {
@@ -32,6 +33,13 @@ pub(super) fn field(label: &str, control: impl IntoElement) -> AnyElement {
         )
         .child(control)
         .into_any_element()
+}
+fn format_number(value: f64) -> String {
+    if value.fract() == 0.0 {
+        format!("{value:.0}")
+    } else {
+        format!("{value:.1}")
+    }
 }
 impl Desktop {
     pub(super) fn load_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -245,6 +253,7 @@ impl Desktop {
                 DialogKind::Share => "分享会话",
                 DialogKind::Details => "会话详情",
                 DialogKind::DraftContext => "聊天记录",
+                DialogKind::Usage => "使用情况",
             };
             let view = on_close.clone();
             let identity = identity.clone();
@@ -309,8 +318,158 @@ impl Desktop {
             DialogKind::Share => self.share_form(cx),
             DialogKind::Details => self.details_form(),
             DialogKind::DraftContext => self.fork_context_view(cx),
+            DialogKind::Usage => self.usage_form(),
         })
         .into_any_element()
+    }
+    fn usage_form(&self) -> AnyElement {
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .max_h(px(560.))
+            .overflow_y_scrollbar();
+        for source in &self.state.usage.sources {
+            let name = if source.label.is_empty() {
+                source.id.clone()
+            } else {
+                source.label.clone()
+            };
+            let mut card = div()
+                .w_full()
+                .p_3()
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(BORDER))
+                .bg(self.surface(SURFACE, 0.72))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Icon::new(IconName::Network)
+                                .size(px(15.))
+                                .text_color(rgb(MUTED)),
+                        )
+                        .child(div().font_weight(FontWeight::MEDIUM).child(name))
+                        .when(!source.plan_label.is_empty(), |r| {
+                            r.child(
+                                div()
+                                    .text_xs()
+                                    .px_1()
+                                    .rounded_sm()
+                                    .bg(rgb(HOVER))
+                                    .text_color(rgb(MUTED))
+                                    .child(source.plan_label.clone()),
+                            )
+                        })
+                        .when(!source.account_label.is_empty(), |r| {
+                            r.child(
+                                div()
+                                    .ml_auto()
+                                    .text_xs()
+                                    .text_color(rgb(MUTED))
+                                    .child(source.account_label.clone()),
+                            )
+                        }),
+                );
+            if source.has_error && source.detail_windows.is_empty() {
+                card = card.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(0xe5484d))
+                        .child("额度暂时不可用，请检查 provider 登录状态。"),
+                );
+            }
+            for window in &source.detail_windows {
+                let Some(percent) = window.used_pct else {
+                    continue;
+                };
+                let clamped = percent.clamp(0.0, 100.0);
+                let tone = if clamped >= 90.0 {
+                    0xe5484d
+                } else if clamped >= 70.0 {
+                    0xe6b450
+                } else {
+                    GREEN
+                };
+                let label = if window.label.is_empty() {
+                    window.short_label.clone()
+                } else {
+                    window.label.clone()
+                };
+                let mut row = div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .child(div().text_sm().child(label))
+                            .child(
+                                div()
+                                    .ml_auto()
+                                    .text_sm()
+                                    .child(format!("已使用 {:.0}%", percent)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(5.))
+                            .rounded_full()
+                            .bg(rgb(HOVER))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .w(relative((clamped as f32) / 100.0))
+                                    .h_full()
+                                    .rounded_full()
+                                    .bg(rgb(tone)),
+                            ),
+                    );
+                if !window.resets_at.is_empty() {
+                    row = row.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child(format!("重置时间：{}", window.resets_at)),
+                    );
+                }
+                card = card.child(row);
+            }
+            for balance in &source.balances {
+                let value = balance
+                    .remaining
+                    .map(format_number)
+                    .unwrap_or_else(|| "—".into());
+                let unit = if balance.unit.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {}", balance.unit)
+                };
+                card = card.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .text_sm()
+                        .child(balance.label.clone())
+                        .child(
+                            div()
+                                .ml_auto()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(format!("剩余 {value}{unit}")),
+                        ),
+                );
+            }
+            body = body.child(card);
+        }
+        body.into_any_element()
     }
     fn add_project_form(&self, cx: &mut Context<Self>) -> AnyElement {
         let ready = self.state.ready && !self.state.busy && self.state.can_add_project;
@@ -721,12 +880,12 @@ impl Desktop {
             .border_b_1()
             .border_color(rgb(BORDER).alpha(0.65))
             .child(
-                tool("toggle-sidebar", IconName::PanelLeft, "切换侧栏").on_click(cx.listener(
-                    |this, _, _, cx| {
+                tool("toggle-sidebar", IconName::PanelLeft, "切换侧栏")
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(cx.listener(|this, _, _, cx| {
                         this.sidebar_visible = !this.sidebar_visible;
                         cx.notify();
-                    },
-                )),
+                    })),
             )
             .child(
                 div()
@@ -1052,6 +1211,23 @@ impl Desktop {
                     ),
                 );
             }
+            let transcript = list(self.list.clone(), {
+                let view = view.clone();
+                move |i, window, cx| {
+                    view.update(cx, |this, cx| this.row(i, window, cx))
+                        .unwrap_or_else(|_| div().into_any_element())
+                }
+            })
+            .flex_1()
+            .min_h_0();
+            let transcript =
+                gpui_kit::base::ScrollBounce::new("chat-transcript-scroll", &self.list, transcript)
+                    .on_scroll({
+                        let view = view.clone();
+                        move |_, cx| {
+                            let _ = view.update(cx, |_, cx| cx.notify());
+                        }
+                    });
             main = main.child(
                 div()
                     .relative()
@@ -1060,14 +1236,7 @@ impl Desktop {
                     .flex()
                     .flex_col()
                     .pt(px(44.))
-                    .child(
-                        list(self.list.clone(), move |i, window, cx| {
-                            view.update(cx, |this, cx| this.row(i, window, cx))
-                                .unwrap_or_else(|_| div().into_any_element())
-                        })
-                        .flex_1()
-                        .min_h_0(),
-                    )
+                    .child(transcript)
                     .when(
                         self.active_draft().is_none()
                             && !self.state.active_agent.is_empty()

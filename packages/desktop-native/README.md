@@ -1,3 +1,5 @@
+0.1.35 兼容性修复：修复新版额度流、图片重复注入、排队消息立即发送丢草稿、通知去重与窗口焦点判断；便携版 Toast 增加 AUMID 回退。
+
 # Paseo Native (Windows)
 
 独立的 Rust + GPUI Windows 桌面客户端，连接现有 Paseo daemon。此目录有自己的 Cargo workspace、锁文件和工具链，不接入根 npm workspace，也不替换 `packages/desktop`。同步上游时可单独维护此目录。

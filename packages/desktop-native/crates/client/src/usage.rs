@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UsageWindow {
     #[serde(default)]
+    pub id: String,
+    #[serde(default)]
     pub label: String,
     #[serde(default)]
     pub short_label: String,
@@ -16,6 +18,25 @@ pub struct UsageWindow {
     pub used_pct: Option<f64>,
     #[serde(default)]
     pub remaining_pct: Option<f64>,
+    #[serde(default)]
+    pub summary: bool,
+    #[serde(default)]
+    pub resets_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UsageBalance {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    pub used: Option<f64>,
+    pub remaining: Option<f64>,
+    pub limit: Option<f64>,
+    #[serde(default)]
+    pub unit: String,
+    #[serde(default)]
+    pub resets_at: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -26,6 +47,14 @@ pub struct UsageSourceSummary {
     #[serde(default)]
     pub has_error: bool,
     pub windows: Vec<UsageWindow>,
+    #[serde(default)]
+    pub detail_windows: Vec<UsageWindow>,
+    #[serde(default)]
+    pub balances: Vec<UsageBalance>,
+    #[serde(default)]
+    pub plan_label: String,
+    #[serde(default)]
+    pub account_label: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -53,28 +82,80 @@ fn short_label(window: &paseo_native_protocol::Value) -> String {
     text(window, "label").to_string()
 }
 
+fn parse_window(window: &paseo_native_protocol::Value) -> UsageWindow {
+    UsageWindow {
+        id: text(window, "id").to_string(),
+        label: text(window, "label").to_string(),
+        short_label: short_label(window),
+        used_pct: pct_used(window),
+        remaining_pct: window["remainingPct"].as_f64(),
+        summary: window["summary"] == true,
+        resets_at: text(window, "resetsAt").to_string(),
+    }
+}
+
+fn parse_all_windows(report: &paseo_native_protocol::Value) -> Vec<UsageWindow> {
+    let Some(items) = report["windows"].as_array() else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .map(parse_window)
+        .filter(|w| w.used_pct.is_some())
+        .collect()
+}
+
+fn is_rolling(window: &UsageWindow) -> bool {
+    [
+        window.id.as_str(),
+        window.label.as_str(),
+        window.short_label.as_str(),
+    ]
+    .iter()
+    .any(|value| value.to_ascii_lowercase().contains("rolling"))
+}
+
+fn parse_windows(report: &paseo_native_protocol::Value) -> Vec<UsageWindow> {
+    let all = parse_all_windows(report);
+    if all.iter().any(|w| w.summary) {
+        all.into_iter()
+            .filter(|w| w.summary && !is_rolling(w))
+            .collect()
+    } else {
+        all.into_iter().filter(|w| !is_rolling(w)).collect()
+    }
+}
+
+fn parse_balances(report: &paseo_native_protocol::Value) -> Vec<UsageBalance> {
+    report["balances"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|balance| UsageBalance {
+            id: text(balance, "id").to_string(),
+            label: text(balance, "label").to_string(),
+            used: balance["used"].as_f64(),
+            remaining: balance["remaining"].as_f64(),
+            limit: balance["limit"].as_f64(),
+            unit: text(balance, "unit").to_string(),
+            resets_at: text(balance, "resetsAt").to_string(),
+        })
+        .collect()
+}
+
 fn source_from_report(id: &str, entry: &paseo_native_protocol::Value) -> UsageSourceSummary {
     let report = &entry["report"];
-    let windows = report["windows"]
-        .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .filter(|w| pct_used(w).is_some())
-                .map(|w| UsageWindow {
-                    label: text(w, "label").to_string(),
-                    short_label: short_label(w),
-                    used_pct: pct_used(w),
-                    remaining_pct: w["remainingPct"].as_f64(),
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+    let detail_windows = parse_all_windows(report);
+    let windows = parse_windows(report);
     UsageSourceSummary {
         id: id.to_string(),
         label: text(entry, "sourceLabel").to_string(),
         has_error: report["status"] != "available",
         windows,
+        detail_windows,
+        balances: parse_balances(report),
+        plan_label: text(report, "planLabel").to_string(),
+        account_label: text(&entry["account"], "label").to_string(),
     }
 }
 
@@ -89,41 +170,47 @@ pub async fn load_summary(
         "type": "usage.list_reports.request",
         "requestId": request_id,
     });
-    let mut pending = rpc.request_no_queue(request);
+    // Do not register this as a normal correlated RPC. The daemon sends one
+    // `usage.list_reports.update` for every source with the same requestId,
+    // and the transport would otherwise resolve the pending request on the
+    // first update and swallow the stream.
+    rpc.notify(request).await?;
     let mut sources: Vec<UsageSourceSummary> = Vec::new();
-    loop {
-        tokio::select! {
-            reply = &mut pending => {
-                let response = reply??;
-                if response["payload"]["error"].is_string()
-                    && !text(&response["payload"], "error").is_empty()
-                {
-                    anyhow::bail!("{}", text(&response["payload"], "error"));
-                }
-                break;
-            }
-            event = stream.recv() => {
-                let Ok(event) = event else { anyhow::bail!("连接已断开"); };
-                if text(&event, "requestId") != request_id {
-                    continue;
-                }
-                match text(&event, "type") {
-                    "usage.list_reports.update" => {
-                        let report = &event["payload"]["report"];
-                        let id = text(report, "id").to_string();
-                        let source = source_from_report(&id, report);
-                        if let Some(slot) = sources.iter_mut().find(|s| s.id == id) {
-                            *slot = source;
-                        } else {
-                            sources.push(source);
-                        }
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        loop {
+            tokio::select! {
+                event = stream.recv() => {
+                    let Ok(event) = event else { anyhow::bail!("连接已断开"); };
+                    if text(&event, "requestId") != request_id {
+                        continue;
                     }
-                    "rpc_error" => anyhow::bail!("主机不支持额度查询"),
-                    _ => {}
+                    match text(&event, "type") {
+                        "usage.list_reports.update" => {
+                            let report = &event["payload"]["report"];
+                            let id = text(report, "id").to_string();
+                            let source = source_from_report(&id, report);
+                            if let Some(slot) = sources.iter_mut().find(|s| s.id == id) {
+                                *slot = source;
+                            } else {
+                                sources.push(source);
+                            }
+                        }
+                        "usage.list_reports.response" => {
+                            if !text(&event["payload"], "error").is_empty() {
+                                anyhow::bail!("{}", text(&event["payload"], "error"));
+                            }
+                            break;
+                        }
+                        "rpc_error" => anyhow::bail!("主机不支持额度查询"),
+                        _ => {}
+                    }
                 }
             }
         }
-    }
+        Ok::<(), anyhow::Error>(())
+    })
+    .await
+    .context("额度查询超时")??;
     Ok(UsageSnapshot { sources })
 }
 
@@ -137,26 +224,17 @@ pub async fn load_legacy_summary(rpc: &crate::transport::Rpc) -> Result<UsageSna
     if let Some(providers) = response["payload"]["providers"].as_array() {
         for provider in providers {
             let id = text(provider, "providerId").to_string();
-            let windows = provider["windows"]
-                .as_array()
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter(|w| pct_used(w).is_some())
-                        .map(|w| UsageWindow {
-                            label: text(w, "label").to_string(),
-                            short_label: short_label(w),
-                            used_pct: pct_used(w),
-                            remaining_pct: w["remainingPct"].as_f64(),
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
+            let detail_windows = parse_all_windows(provider);
+            let windows = parse_windows(provider);
             sources.push(UsageSourceSummary {
                 id,
                 label: text(provider, "displayName").to_string(),
                 has_error: text(provider, "status") != "available",
                 windows,
+                detail_windows,
+                balances: parse_balances(provider),
+                plan_label: text(provider, "planLabel").to_string(),
+                account_label: String::new(),
             });
         }
     }
@@ -183,10 +261,10 @@ mod tests {
         let source = source_from_report("src-1", &report);
         assert_eq!(source.label, "Claude");
         assert!(!source.has_error);
-        assert_eq!(source.windows.len(), 2);
+        assert_eq!(source.windows.len(), 1);
         assert_eq!(source.windows[0].short_label, "5h");
         assert_eq!(source.windows[0].used_pct, Some(31.0));
-        assert_eq!(source.windows[1].used_pct, Some(20.0));
+        assert_eq!(source.detail_windows.len(), 2);
     }
 
     #[test]
