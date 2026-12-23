@@ -15,6 +15,8 @@ pub(super) struct ViewState {
     model_context: String,
     controls_key: String,
     controls_sequence: u64,
+    commands_sequence: u64,
+    files_sequence: u64,
     outline_sequence: u64,
     pub generation: u64,
 }
@@ -100,6 +102,17 @@ pub(super) enum ViewEvent {
         sequence: u64,
         result: Result<Value>,
     },
+    Commands {
+        agent_id: String,
+        sequence: u64,
+        result: Result<Value>,
+    },
+    Files {
+        cwd: String,
+        path: String,
+        sequence: u64,
+        result: Result<Value>,
+    },
 }
 pub(super) fn release(rpc: Rpc, id: String, tasks: &mut JoinSet<()>) {
     tasks.spawn(async move {
@@ -109,6 +122,72 @@ pub(super) fn release(rpc: Rpc, id: String, tasks: &mut JoinSet<()>) {
     });
 }
 impl Session {
+    pub(super) fn load_commands(
+        &mut self,
+        agent_id: String,
+        events: &mpsc::Sender<ViewEvent>,
+        tasks: &mut JoinSet<()>,
+    ) {
+        if agent_id.is_empty() {
+            return;
+        }
+        self.views.commands_sequence += 1;
+        let sequence = self.views.commands_sequence;
+        let rpc = self.rpc.clone();
+        let events = events.clone();
+        let req_agent = agent_id.clone();
+        tasks.spawn(async move {
+            let result = rpc
+                .request(json!({
+                    "type": "list_commands_request",
+                    "agentId": req_agent,
+                }))
+                .await;
+            let _ = events
+                .send(ViewEvent::Commands {
+                    agent_id,
+                    sequence,
+                    result,
+                })
+                .await;
+        });
+    }
+    pub(super) fn load_files(
+        &mut self,
+        cwd: String,
+        path: String,
+        events: &mpsc::Sender<ViewEvent>,
+        tasks: &mut JoinSet<()>,
+    ) {
+        if cwd.trim().is_empty() {
+            return;
+        }
+        self.views.files_sequence += 1;
+        let sequence = self.views.files_sequence;
+        let rpc = self.rpc.clone();
+        let events = events.clone();
+        let req_cwd = cwd.clone();
+        let req_path = path.clone();
+        tasks.spawn(async move {
+            let mut request = json!({
+                "type": "file_explorer_request",
+                "cwd": req_cwd,
+                "mode": "list",
+            });
+            if !req_path.is_empty() {
+                request["path"] = json!(req_path);
+            }
+            let result = rpc.request(request).await;
+            let _ = events
+                .send(ViewEvent::Files {
+                    cwd,
+                    path,
+                    sequence,
+                    result,
+                })
+                .await;
+        });
+    }
     pub(super) fn load_provider_controls(
         &mut self,
         request_key: String,
@@ -445,6 +524,40 @@ impl Session {
                         self.state.provider_controls_options = Value::Null;
                     }
                 }
+            }
+            ViewEvent::Commands {
+                agent_id,
+                sequence,
+                result,
+            } => {
+                if sequence != self.views.commands_sequence {
+                    return;
+                }
+                self.state.commands_agent = agent_id;
+                self.state.commands = match result {
+                    Ok(response) if text(&response["payload"], "error").is_empty() => {
+                        array(&response["payload"], "commands")
+                    }
+                    _ => Vec::new(),
+                };
+            }
+            ViewEvent::Files {
+                cwd,
+                path,
+                sequence,
+                result,
+            } => {
+                if sequence != self.views.files_sequence {
+                    return;
+                }
+                self.state.explorer_cwd = cwd;
+                self.state.explorer_path = path;
+                self.state.explorer_entries = match result {
+                    Ok(response) if text(&response["payload"], "error").is_empty() => {
+                        array(&response["payload"]["directory"], "entries")
+                    }
+                    _ => Vec::new(),
+                };
             }
             _ => {}
         }

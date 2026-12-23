@@ -11,6 +11,8 @@ pub(super) struct RenameState {
 enum Action {
     CopyPath,
     CopyBranch,
+    CopyId,
+    OpenDir,
     Rename,
     Read,
     Unread,
@@ -29,7 +31,8 @@ fn menu_item(
     let row = row.clone();
     let branch = branch.to_string();
     let icon = match action {
-        Action::CopyPath | Action::CopyBranch => gpui_kit::assets::IconName::Copy,
+        Action::CopyPath | Action::CopyBranch | Action::CopyId => gpui_kit::assets::IconName::Copy,
+        Action::OpenDir => gpui_kit::assets::IconName::Folder,
         Action::Rename => gpui_kit::assets::IconName::Pencil,
         Action::Read => gpui_kit::assets::IconName::Check,
         Action::Unread => gpui_kit::assets::IconName::Circle,
@@ -55,13 +58,30 @@ fn menu_item(
                 }
                 match action {
                     action
-                        if !matches!(action, Action::CopyPath | Action::CopyBranch)
-                            && (!this.state.ready || this.state.busy) => {}
+                        if !matches!(
+                            action,
+                            Action::CopyPath
+                                | Action::CopyBranch
+                                | Action::CopyId
+                                | Action::OpenDir
+                        ) && (!this.state.ready || this.state.busy) => {}
                     Action::CopyPath => {
                         cx.write_to_clipboard(ClipboardItem::new_string(row.detail.clone()))
                     }
                     Action::CopyBranch => {
                         cx.write_to_clipboard(ClipboardItem::new_string(branch.clone()))
+                    }
+                    Action::CopyId => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(row.id.clone()))
+                    }
+                    Action::OpenDir =>
+                    {
+                        #[cfg(target_os = "windows")]
+                        if !row.detail.trim().is_empty() {
+                            let _ = std::process::Command::new("explorer")
+                                .arg(&row.detail)
+                                .spawn();
+                        }
                     }
                     Action::Rename => this.begin_sidebar_rename(&row, window, cx),
                     Action::Pin => this.dispatch(
@@ -115,6 +135,22 @@ pub(super) fn workspace_menu(
             &view,
             &row,
             Action::CopyBranch,
+            &branch,
+        ));
+    }
+    menu = menu.item(menu_item(
+        "复制会话/工作区 ID",
+        &view,
+        &row,
+        Action::CopyId,
+        &branch,
+    ));
+    if !row.detail.trim().is_empty() {
+        menu = menu.item(menu_item(
+            "在文件管理器中打开",
+            &view,
+            &row,
+            Action::OpenDir,
             &branch,
         ));
     }

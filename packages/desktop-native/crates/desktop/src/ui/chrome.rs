@@ -985,6 +985,7 @@ impl Desktop {
         );
         let has_attachments =
             !self.current_attachments().is_empty() || self.attachments_uploading();
+        let has_pasted = !self.current_pasted_texts().is_empty();
         let can_send = self.state.ready
             && !self.state.busy
             && active
@@ -1000,7 +1001,8 @@ impl Desktop {
             && !self.attachments_uploading()
             && (!self.composer.read(cx).value().trim().is_empty()
                 || !self.current_images().is_empty()
-                || has_attachments);
+                || has_attachments
+                || has_pasted);
         div()
             .px_6()
             .pt_2()
@@ -1008,6 +1010,7 @@ impl Desktop {
             .flex()
             .flex_col()
             .items_center()
+            .child(self.completion_popup(cx))
             .child(
                 div()
                     .id("composer-box")
@@ -1031,6 +1034,7 @@ impl Desktop {
                             .is_some_and(|q| !q.is_empty()),
                         |row| row.child(self.queue_track(cx)),
                     )
+                    .when(has_pasted, |row| row.child(self.pasted_text_chips(cx)))
                     .when(has_attachments, |row| row.child(self.attachment_chips(cx)))
                     .when(
                         !self.current_images().is_empty() || self.images_busy(),
@@ -1075,8 +1079,11 @@ impl Desktop {
                             .on_paste({
                                 let view = cx.entity().downgrade();
                                 move |item, window, cx| {
-                                    view.update(cx, |this, cx| this.paste_images(item, window, cx))
-                                        .unwrap_or(false)
+                                    view.update(cx, |this, cx| {
+                                        this.paste_images(item, window, cx)
+                                            || this.try_fold_long_paste(item, cx)
+                                    })
+                                    .unwrap_or(false)
                                 }
                             })
                             .appearance(false)
@@ -1225,7 +1232,10 @@ impl Desktop {
                     .on_scroll({
                         let view = view.clone();
                         move |_, cx| {
-                            let _ = view.update(cx, |_, cx| cx.notify());
+                            let _ = view.update(cx, |this, cx| {
+                                this.maybe_auto_load_older(cx);
+                                cx.notify();
+                            });
                         }
                     });
             main = main.child(
@@ -1237,6 +1247,11 @@ impl Desktop {
                     .flex_col()
                     .pt(px(44.))
                     .child(transcript)
+                    .child(
+                        gpui_kit::component::scroll::Scrollbar::vertical(&self.list)
+                            .id("chat-transcript-scrollbar"),
+                    )
+                    .child(self.chat_search_bar(cx))
                     .when(
                         self.active_draft().is_none()
                             && !self.state.active_agent.is_empty()

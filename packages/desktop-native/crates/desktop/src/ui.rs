@@ -42,6 +42,8 @@ mod sidebar_actions;
 mod transcript;
 use chrome::DialogKind;
 mod chat_preferences;
+mod chat_search;
+mod composer_assist;
 mod history_view;
 mod settings;
 use conversation::{draft_key, load_drafts, share_base_for};
@@ -49,7 +51,7 @@ use settings::SettingsSection;
 
 type Picker = Entity<SelectState<SearchableVec<Choice>>>;
 type GroupPicker = Entity<SelectState<SearchableVec<SelectGroup<Choice>>>>;
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct QueuedComposerMessage {
     pub id: String,
     pub text: String,
@@ -119,6 +121,20 @@ pub struct Desktop {
     projects_open: HashSet<String>,
     new_workspace_hint: Option<String>,
     open_tabs: Vec<String>,
+    closed_tabs: Vec<String>,
+    auto_older_key: Option<(String, u64)>,
+    chat_search: chat_search::ChatSearchState,
+    chat_search_input: Entity<InputState>,
+    markdown_order: std::collections::VecDeque<String>,
+    pasted_texts: HashMap<String, Vec<composer_assist::PastedText>>,
+    pasted_preview: Option<composer_assist::PastedText>,
+    input_history: HashMap<String, Vec<String>>,
+    recall_index: Option<usize>,
+    recall_draft: String,
+    commands_requested: Option<String>,
+    files_requested: Option<String>,
+    completion_index: usize,
+    completion_dismissed: Option<composer_assist::CompletionTrigger>,
     pending_fork: Option<fork_drafts_ui::PendingFork>,
     fork_drafts: Vec<draft_state::ForkDraft>,
     active_fork_draft: Option<String>,
@@ -133,6 +149,7 @@ pub struct Desktop {
     adding_project: bool,
     search_visible: bool,
     sidebar_visible: bool,
+    sidebar_resizing: bool,
     sidebar_name: Entity<InputState>,
     sidebar_rename: Option<sidebar_actions::RenameState>,
     sidebar_menu_open: Option<String>,
@@ -352,6 +369,8 @@ impl Desktop {
         let toolbar_thinking = group_picker(window, cx);
         let model_picker_search =
             cx.new(|cx| InputState::new(window, cx).placeholder("搜索模型名称或 ID…"));
+        let chat_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索当前会话…"));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索项目或会话…"));
         let rename = cx.new(|cx| InputState::new(window, cx).placeholder("会话名称"));
         let background_slider = cx.new(|cx| {
@@ -410,22 +429,30 @@ impl Desktop {
                 window,
                 |this, _, event: &InputEvent, window, cx| {
                     if let InputEvent::PressEnter { secondary, shift } = event {
-                        if !this.composer.read(cx).is_composing()
-                            && let Some(behavior) = chat_preferences::key_action(
+                        if !this.composer.read(cx).is_composing() {
+                            if let Some((trigger, items)) = this.active_completions(cx) {
+                                let idx = this.completion_index.min(items.len().saturating_sub(1));
+                                if let Some(item) = items.get(idx) {
+                                    this.accept_completion(&trigger, item, window, cx);
+                                    return;
+                                }
+                            }
+                            if let Some(behavior) = chat_preferences::key_action(
                                 &this.settings,
                                 *secondary,
                                 *shift,
                                 false,
                                 transcript::is_active(&this.state),
-                            )
-                        {
-                            this.send_with_behavior(behavior, window, cx);
+                            ) {
+                                this.send_with_behavior(behavior, window, cx);
+                            }
                         }
                         return;
                     }
                     if !matches!(event, InputEvent::Change) {
                         return;
                     }
+                    this.refresh_composer_completion(cx);
                     cx.notify();
                     this.draft_task = Some(cx.spawn_in(window, async move |this, cx| {
                         cx.background_executor()
@@ -433,6 +460,20 @@ impl Desktop {
                             .await;
                         let _ = this.update_in(cx, |this, _, cx| this.save_drafts(cx));
                     }));
+                },
+            ),
+            cx.subscribe_in(
+                &chat_search_input,
+                window,
+                |this, _, event: &InputEvent, _, cx| match event {
+                    InputEvent::Change => {
+                        this.update_chat_search_matches(true, cx);
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { shift, .. } => {
+                        this.step_chat_search(!*shift, cx);
+                    }
+                    _ => {}
                 },
             ),
             cx.subscribe_in(&search, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
@@ -644,6 +685,7 @@ impl Desktop {
             adding_project: false,
             search_visible: false,
             sidebar_visible: true,
+            sidebar_resizing: false,
             pending_fork: None,
             fork_drafts: if preview || temporary_endpoint.is_some() {
                 Vec::new()
@@ -700,6 +742,20 @@ impl Desktop {
             list,
             history_views: Default::default(),
             markdown: HashMap::new(),
+            markdown_order: std::collections::VecDeque::new(),
+            closed_tabs: Vec::new(),
+            auto_older_key: None,
+            chat_search: chat_search::ChatSearchState::default(),
+            chat_search_input,
+            pasted_texts: HashMap::new(),
+            pasted_preview: None,
+            input_history: HashMap::new(),
+            recall_index: None,
+            recall_draft: String::new(),
+            commands_requested: None,
+            files_requested: None,
+            completion_index: 0,
+            completion_dismissed: None,
             questions: Vec::new(),
             responding: HashSet::new(),
             pending_send: None,
@@ -715,7 +771,11 @@ impl Desktop {
                 composer_images::load_attachments()
             },
             uploads_pending: HashSet::new(),
-            queued_messages: HashMap::new(),
+            queued_messages: if preview || temporary_endpoint.is_some() {
+                HashMap::new()
+            } else {
+                composer_images::load_queue()
+            },
             staged_provider_switch: None,
             provider_controls_requested: None,
             model_picker_open: false,
@@ -763,6 +823,24 @@ impl Desktop {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(250))
                     .await;
+                let activated = crate::notify::take_activated_agents();
+                if !activated.is_empty() {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        for agent_id in activated {
+                            window.activate_window();
+                            this.settings_page = false;
+                            if this.active_fork_draft.is_some() {
+                                this.leave_fork_draft(window, cx);
+                            }
+                            if !agent_id.is_empty()
+                                && this.state.agents.iter().any(|a| text(a, "id") == agent_id)
+                            {
+                                this.dispatch(Command::Open(agent_id), cx);
+                            }
+                            cx.notify();
+                        }
+                    });
+                }
                 if last_heartbeat.elapsed() >= std::time::Duration::from_secs(5) {
                     last_heartbeat = std::time::Instant::now();
                     let _ = this.update_in(cx, |this, window, cx| {
@@ -1060,6 +1138,8 @@ impl Desktop {
             Command::Outline
                 | Command::Providers(_)
                 | Command::ProviderControls { .. }
+                | Command::ListCommands { .. }
+                | Command::ListFiles { .. }
                 | Command::ClientHeartbeat { .. }
         );
         if let Command::Open(id) = command {
@@ -1128,6 +1208,12 @@ impl Desktop {
         self.outline_hovered = None;
         self.outline_scroll = ScrollHandle::default();
         self.provider_controls_requested = None;
+        self.commands_requested = None;
+        self.files_requested = None;
+        self.completion_dismissed = None;
+        self.auto_older_key = None;
+        self.recall_index = None;
+        self.recall_draft.clear();
         let mut settings = Settings {
             endpoint: endpoint.trim().into(),
             ..self.settings.clone()
@@ -1292,6 +1378,13 @@ impl Desktop {
             self.allow_collaboration = false;
             self.outline_hovered = None;
             self.outline_scroll = ScrollHandle::default();
+            self.commands_requested = None;
+            self.files_requested = None;
+            self.completion_dismissed = None;
+            self.auto_older_key = None;
+            self.recall_index = None;
+            self.recall_draft.clear();
+            self.chat_search.open = false;
             if !editor_was_draft && !self.draft_restore_pending {
                 self.stash_draft(cx);
             }
@@ -1340,6 +1433,7 @@ impl Desktop {
                 let sent_id = id.clone();
                 self.sent_images(&image_key, &sent_id);
                 self.sent_attachments(&image_key, &sent_id);
+                self.pasted_texts.remove(&image_key);
                 self.drafts.remove(&image_key);
                 self.pending_send = None;
             } else if !state.connected || (!state.busy && !state.error.is_empty()) {
@@ -1613,7 +1707,9 @@ impl Desktop {
         {
             behavior = paseo_native_client::controller::SendBehavior::Interrupt;
         }
-        let body = self.composer.read(cx).value().to_string();
+        let raw_body = self.composer.read(cx).value().to_string();
+        let pasted = self.current_pasted_texts();
+        let body = composer_assist::combine_with_pasted_texts(&raw_body, &pasted);
         let attachments = self.current_attachments();
         if !self.state.ready
             || self.state.busy
@@ -1638,7 +1734,8 @@ impl Desktop {
             return;
         }
         let id = uuid::Uuid::new_v4().to_string();
-        self.pending_send = Some((id.clone(), self.state.active_agent.clone(), body.clone()));
+        self.record_sent_history(&raw_body);
+        self.pending_send = Some((id.clone(), self.state.active_agent.clone(), raw_body));
         if self.stress {
             let mut state = self.state.clone();
             let timeline = Arc::make_mut(&mut state.timeline);
@@ -1908,30 +2005,41 @@ impl Desktop {
             );
         }
         if !tool || expanded {
-            if user || assistant {
-                if self.markdown.len() > 128 {
-                    self.markdown.clear();
-                }
-                let cached = self.markdown.entry(key.clone()).or_insert_with(|| {
-                    (
-                        body.clone(),
-                        cx.new(|cx| TextViewState::markdown(&body, cx)),
-                    )
-                });
-                if cached.0 != body {
-                    cached.1.update(cx, |s, cx| s.set_text(&body, cx));
-                    cached.0 = body.clone();
-                }
-                content =
-                    content.child(TextView::new(&cached.1).selectable(true).scrollable(false));
+            let text_key = if user || assistant {
+                key.clone()
             } else {
-                content = content.child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(MUTED))
-                        .child(gpui_kit::component::label::Label::new(body.clone())),
-                );
+                format!("plain:{key}")
+            };
+            let rendered_text = if user || assistant {
+                body.clone()
+            } else {
+                fence_plain_text(&body)
+            };
+            let cached = self.markdown.entry(text_key.clone()).or_insert_with(|| {
+                (
+                    rendered_text.clone(),
+                    cx.new(|cx| TextViewState::markdown(&rendered_text, cx)),
+                )
+            });
+            if cached.0 != rendered_text {
+                cached.1.update(cx, |s, cx| s.set_text(&rendered_text, cx));
+                cached.0 = rendered_text;
             }
+            content = content.child(TextView::new(&cached.1).selectable(true).scrollable(false));
+            // Maintain bounded LRU order instead of wiping the entire cache at once.
+            self.markdown_order.retain(|k| k != &text_key);
+            self.markdown_order.push_back(text_key);
+            while self.markdown_order.len() > 192 {
+                if let Some(evicted) = self.markdown_order.pop_front() {
+                    self.markdown.remove(&evicted);
+                }
+            }
+        }
+        if let Some(is_current) = self.chat_search_hit(index) {
+            content = content
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(if is_current { GREEN } else { BORDER }));
         }
         if assistant {
             content = content.child(self.reply_footer(index, &entry, body, cx));
@@ -2101,7 +2209,7 @@ impl Desktop {
                     .mt_1()
                     .text_sm()
                     .text_color(rgb(MUTED))
-                    .child("你想如何继续？"),
+                    .child("你想如何继续？（Alt+Y 允许 · Alt+N 拒绝）"),
             );
             let mut actions = div().flex().items_center().flex_wrap().gap_2().mt_1();
             if let Some(items) = request["actions"].as_array().filter(|a| !a.is_empty()) {
@@ -2207,7 +2315,9 @@ impl Desktop {
             .map(|d| d.as_millis() as i64)
             .unwrap_or(0);
         self.attention_notified.insert(event_key, now_ms);
-        if let Err(error) = crate::notify::send_toast(&attention.title, &attention.body) {
+        if let Err(error) =
+            crate::notify::send_toast(&attention.title, &attention.body, &attention.agent_id)
+        {
             tracing::warn!(%error, agent_id = %attention.agent_id, "无法显示会话通知");
         }
     }
@@ -2236,7 +2346,250 @@ impl Render for Desktop {
         } else {
             self.chat_view(window, cx)
         };
-        let mut root = div().relative().size_full().child(page);
+        let mut root = div()
+            .id("desktop-root")
+            .relative()
+            .size_full()
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                if this.sidebar_resizing {
+                    this.settings.sidebar_width = event.position.x.as_f32().clamp(
+                        crate::config::MIN_SIDEBAR_WIDTH,
+                        crate::config::MAX_SIDEBAR_WIDTH,
+                    );
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.sidebar_resizing {
+                        this.sidebar_resizing = false;
+                        if !this.temporary_connection {
+                            let _ = this.settings.save();
+                        }
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                let key = event.keystroke.key.as_str();
+                let ctrl = event.keystroke.modifiers.control;
+                let shift = event.keystroke.modifiers.shift;
+                let alt = event.keystroke.modifiers.alt;
+                if alt
+                    && !ctrl
+                    && !shift
+                    && this.active_dialog.is_none()
+                    && !this.settings_page
+                    && this.state.ready
+                    && let Some(req) = this
+                        .state
+                        .permissions
+                        .iter()
+                        .find(|p| text(p, "kind") != "question")
+                        .cloned()
+                {
+                    let req_id = text(&req, "id");
+                    if !this.responding.contains(req_id) {
+                        if key == "y" {
+                            let behavior = req["actions"]
+                                .as_array()
+                                .and_then(|a| a.iter().find(|x| text(x, "behavior") == "allow"))
+                                .map(|x| json!({"behavior":"allow","selectedActionId":x["id"]}))
+                                .unwrap_or_else(|| json!({"behavior":"allow"}));
+                            this.respond(&req, behavior, cx);
+                            cx.stop_propagation();
+                            return;
+                        } else if key == "n" {
+                            this.respond(
+                                &req,
+                                json!({"behavior":"deny","message":"User declined"}),
+                                cx,
+                            );
+                            cx.stop_propagation();
+                            return;
+                        }
+                    }
+                }
+                if ctrl && !alt {
+                    match (key, shift) {
+                        ("b", false) => {
+                            this.sidebar_visible = !this.sidebar_visible;
+                            cx.notify();
+                            cx.stop_propagation();
+                            return;
+                        }
+                        ("f", false) if this.active_dialog.is_none() && !this.settings_page => {
+                            this.open_chat_search(window, cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        ("k", false) if this.active_dialog.is_none() && !this.settings_page => {
+                            this.sidebar_visible = true;
+                            this.search_visible = true;
+                            this.search.update(cx, |s, cx| s.focus(window, cx));
+                            cx.notify();
+                            cx.stop_propagation();
+                            return;
+                        }
+                        ("n", false) | ("t", false)
+                            if this.active_dialog.is_none() && !this.settings_page =>
+                        {
+                            this.new_workspace_hint = this.current_agent()["workspaceId"]
+                                .as_str()
+                                .map(str::to_string);
+                            this.open_surface(DialogKind::New, window, cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        ("w", false)
+                            if this.active_dialog.is_none()
+                                && !this.settings_page
+                                && this.active_fork_draft.is_none() =>
+                        {
+                            let id = this.state.active_agent.clone();
+                            this.close_tab(&id, cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        ("t", true) if this.active_dialog.is_none() && !this.settings_page => {
+                            this.reopen_closed_tab(window, cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
+                if !ctrl && !alt {
+                    let composer_focused =
+                        this.composer.read(cx).focus_handle(cx).is_focused(window);
+                    if composer_focused {
+                        if let Some((trigger, items)) = this.active_completions(cx) {
+                            match key {
+                                "up" => {
+                                    this.completion_index = if this.completion_index == 0 {
+                                        items.len().saturating_sub(1)
+                                    } else {
+                                        this.completion_index - 1
+                                    };
+                                    cx.notify();
+                                    cx.stop_propagation();
+                                    return;
+                                }
+                                "down" => {
+                                    this.completion_index =
+                                        (this.completion_index + 1) % items.len();
+                                    cx.notify();
+                                    cx.stop_propagation();
+                                    return;
+                                }
+                                "tab" => {
+                                    let idx =
+                                        this.completion_index.min(items.len().saturating_sub(1));
+                                    if let Some(item) = items.get(idx) {
+                                        this.accept_completion(&trigger, item, window, cx);
+                                        cx.stop_propagation();
+                                        return;
+                                    }
+                                }
+                                "escape" => {
+                                    this.completion_dismissed = Some(trigger);
+                                    cx.notify();
+                                    cx.stop_propagation();
+                                    return;
+                                }
+                                _ => {}
+                            }
+                        } else if matches!(key, "up" | "down")
+                            && this.handle_composer_recall(key == "up", window, cx)
+                        {
+                            cx.stop_propagation();
+                            return;
+                        }
+                    }
+                    if key == "escape" {
+                        if this.pasted_preview.is_some() {
+                            this.pasted_preview = None;
+                            cx.notify();
+                            cx.stop_propagation();
+                            return;
+                        }
+                        if this.chat_search.open {
+                            this.close_chat_search(window, cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                    }
+                }
+            }))
+            .child(page);
+        if let Some(pasted) = self.pasted_preview.clone() {
+            root = root.child(
+                div()
+                    .id("pasted-preview-overlay")
+                    .absolute()
+                    .inset_0()
+                    .bg(rgb(0x000000).alpha(0.72))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p_8()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.pasted_preview = None;
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .id("pasted-preview-dialog")
+                            .w(px(760.))
+                            .max_w_full()
+                            .max_h_full()
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(rgb(BORDER))
+                            .bg(rgb(SURFACE))
+                            .flex()
+                            .flex_col()
+                            .on_click(|_, _, cx| cx.stop_propagation())
+                            .child(
+                                div()
+                                    .px_4()
+                                    .py_3()
+                                    .border_b_1()
+                                    .border_color(rgb(BORDER))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(
+                                        format!(
+                                            "粘贴文本 · {} 行 · {} 字符",
+                                            pasted.lines, pasted.chars
+                                        ),
+                                    ))
+                                    .child(
+                                        Button::new("close-pasted-preview")
+                                            .icon(IconName::Close)
+                                            .ghost()
+                                            .small()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.pasted_preview = None;
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .p_4()
+                                    .overflow_y_scrollbar()
+                                    .text_sm()
+                                    .text_color(rgb(TEXT))
+                                    .child(gpui_kit::component::label::Label::new(pasted.content)),
+                            ),
+                    ),
+            );
+        }
         if let Some(path) = self.image_preview.clone() {
             // Full-screen image preview, matching the original client: click
             // anywhere or press Escape to close.
@@ -2348,6 +2701,21 @@ impl Render for Desktop {
         }
         root.into_any_element()
     }
+}
+
+fn fence_plain_text(body: &str) -> String {
+    let mut max_run = 0usize;
+    let mut run = 0usize;
+    for ch in body.chars() {
+        if ch == '`' {
+            run += 1;
+            max_run = max_run.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    let fence = "`".repeat((max_run + 1).max(3));
+    format!("{fence}text\n{body}\n{fence}")
 }
 
 impl Desktop {

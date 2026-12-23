@@ -4,6 +4,13 @@ use paseo_native_client::images::{
 };
 use std::path::{Path, PathBuf};
 
+pub(super) fn load_queue() -> HashMap<String, Vec<QueuedComposerMessage>> {
+    Settings::drafts_path()
+        .ok()
+        .and_then(|p| std::fs::read(p.with_file_name("queue-drafts.json")).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
 pub(super) fn load() -> HashMap<String, Vec<ComposerImage>> {
     Settings::drafts_path()
         .ok()
@@ -32,6 +39,29 @@ pub(super) fn image_file(path: &Path) -> bool {
         )
     })
 }
+fn clipboard_image_sources(entries: &[ClipboardEntry]) -> Vec<Source> {
+    let mut files = Vec::new();
+    let mut seen_files = HashSet::new();
+    let mut images = Vec::new();
+    for entry in entries {
+        match entry {
+            ClipboardEntry::ExternalPaths(paths) => {
+                for path in paths.paths() {
+                    if image_file(path) && path.is_file() && seen_files.insert(path.clone()) {
+                        files.push(Source::File(path.clone()));
+                    }
+                }
+            }
+            ClipboardEntry::Image(image) => images.push(Source::Bytes(image.bytes().to_vec())),
+            _ => {}
+        }
+    }
+    // Windows screenshot/chat apps often populate both CF_DIB (Image) and CF_HDROP
+    // (ExternalPaths) for the same image. Prefer file paths when present so one
+    // paste imports a single image (and multi-file copies never duplicate the first).
+    if !files.is_empty() { files } else { images }
+}
+
 impl Desktop {
     pub(super) fn image_key(&self) -> String {
         draft_key(
@@ -176,20 +206,7 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let mut sources = Vec::new();
-        for entry in item.entries() {
-            match entry {
-                ClipboardEntry::Image(image) => sources.push(Source::Bytes(image.bytes().to_vec())),
-                ClipboardEntry::ExternalPaths(paths) => {
-                    for path in paths.paths() {
-                        if image_file(path) {
-                            sources.push(Source::File(path.clone()));
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
+        let sources = clipboard_image_sources(item.entries());
         if sources.is_empty() {
             return false;
         }
@@ -423,17 +440,23 @@ impl Desktop {
     }
     pub(super) fn queue_track(&self, cx: &mut Context<Self>) -> AnyElement {
         let key = self.image_key();
+        let items = self.queued_messages.get(&key).cloned().unwrap_or_default();
+        let count = items.len();
         let mut column = div().flex().flex_col().gap_1().mb_2();
-        for item in self.queued_messages.get(&key).cloned().unwrap_or_default() {
+        for (idx, item) in items.into_iter().enumerate() {
             let item_id = item.id.clone();
             let send_id = item_id.clone();
+            let up_id = item_id.clone();
+            let down_id = item_id.clone();
             let edit_key = key.clone();
             let send_key = key.clone();
+            let up_key = key.clone();
+            let down_key = key.clone();
             column = column.child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap_1()
                     .px_2()
                     .py(px(6.))
                     .rounded(px(8.))
@@ -453,6 +476,32 @@ impl Desktop {
                                 item.text.clone()
                             }),
                     )
+                    .when(count > 1, |row| {
+                        row.child(
+                            Button::new(SharedString::from(format!("move-up-queued-{up_id}")))
+                                .icon(gpui_kit::assets::IconName::ArrowUp)
+                                .ghost()
+                                .small()
+                                .size(px(24.))
+                                .tooltip("上移")
+                                .disabled(idx == 0)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.move_queued_message(&up_key, &up_id, true, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("move-down-queued-{down_id}")))
+                                .icon(gpui_kit::assets::IconName::ArrowDown)
+                                .ghost()
+                                .small()
+                                .size(px(24.))
+                                .tooltip("下移")
+                                .disabled(idx + 1 >= count)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.move_queued_message(&down_key, &down_id, false, cx);
+                                })),
+                        )
+                    })
                     .child(
                         Button::new(SharedString::from(format!("edit-queued-{item_id}")))
                             .icon(gpui_kit::assets::IconName::Pencil)
@@ -479,6 +528,53 @@ impl Desktop {
         }
         column.into_any_element()
     }
+    pub(super) fn persist_queue(&mut self) {
+        if self.temporary_connection || self.stress {
+            return;
+        }
+        let result = (|| -> anyhow::Result<()> {
+            let path = Settings::drafts_path()?.with_file_name("queue-drafts.json");
+            std::fs::create_dir_all(
+                path.parent()
+                    .ok_or_else(|| anyhow::anyhow!("队列草稿目录不可用"))?,
+            )?;
+            let tmp = path.with_extension("json.tmp");
+            std::fs::write(&tmp, serde_json::to_vec(&self.queued_messages)?)?;
+            std::fs::rename(tmp, path)?;
+            Ok(())
+        })();
+        if let Err(e) = result {
+            tracing::warn!(%e, "无法保存排队消息");
+        }
+    }
+    pub(super) fn move_queued_message(
+        &mut self,
+        key: &str,
+        item_id: &str,
+        up: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(items) = self.queued_messages.get_mut(key) else {
+            return;
+        };
+        let Some(idx) = items.iter().position(|q| q.id == item_id) else {
+            return;
+        };
+        let target = if up {
+            if idx == 0 {
+                return;
+            }
+            idx - 1
+        } else {
+            if idx + 1 >= items.len() {
+                return;
+            }
+            idx + 1
+        };
+        items.swap(idx, target);
+        self.persist_queue();
+        cx.notify();
+    }
     pub(super) fn queue_current_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().to_string();
         let images = self.current_images();
@@ -501,6 +597,7 @@ impl Desktop {
             .update(cx, |s, cx| s.set_value("", window, cx));
         self.clear_images(&key);
         self.clear_attachments(&key);
+        self.persist_queue();
         cx.notify();
     }
     pub(super) fn edit_queued_message(
@@ -534,6 +631,7 @@ impl Desktop {
         }
         self.persist_images();
         self.persist_attachments();
+        self.persist_queue();
         cx.notify();
     }
     pub(super) fn send_queued_now(
@@ -678,6 +776,7 @@ impl Desktop {
                 .or_default()
                 .insert(0, restore);
         }
+        self.persist_queue();
         cx.notify();
     }
     fn import_images(&mut self, sources: Vec<Source>, window: &mut Window, cx: &mut Context<Self>) {
@@ -850,8 +949,34 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::image_file;
+    use super::{Source, clipboard_image_sources, image_file};
+    use gpui::{ClipboardEntry, ExternalPaths, Image, ImageFormat};
     use std::path::PathBuf;
+
+    #[test]
+    fn prefers_existing_file_paths_over_duplicate_clipboard_bitmap() {
+        let temp =
+            std::env::temp_dir().join(format!("paseo-clip-test-{}.png", uuid::Uuid::new_v4()));
+        std::fs::write(&temp, b"fake-png").unwrap();
+        let entries = vec![
+            ClipboardEntry::Image(Image::from_bytes(ImageFormat::Png, b"fake-png".to_vec())),
+            ClipboardEntry::ExternalPaths(ExternalPaths(vec![temp.clone(), temp.clone()].into())),
+        ];
+        let sources = clipboard_image_sources(&entries);
+        let _ = std::fs::remove_file(&temp);
+        assert_eq!(sources.len(), 1);
+        assert!(matches!(sources[0], Source::File(_)));
+
+        // Falls back to Image when no existing image file path is present.
+        let fallback = clipboard_image_sources(&[
+            ClipboardEntry::Image(Image::from_bytes(ImageFormat::Png, b"only-img".to_vec())),
+            ClipboardEntry::ExternalPaths(ExternalPaths(
+                vec![PathBuf::from("Z:/definitely-missing-paseo-test.png")].into(),
+            )),
+        ]);
+        assert_eq!(fallback.len(), 1);
+        assert!(matches!(fallback[0], Source::Bytes(_)));
+    }
 
     #[test]
     fn image_file_accepts_supported_formats_and_rejects_others() {

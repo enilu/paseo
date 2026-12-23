@@ -4,6 +4,19 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+pub const DEFAULT_SIDEBAR_WIDTH: f32 = 320.;
+pub const MIN_SIDEBAR_WIDTH: f32 = 240.;
+pub const MAX_SIDEBAR_WIDTH: f32 = 520.;
+
+#[derive(Clone, Default, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ProviderPreference {
+    pub model: String,
+    pub mode: String,
+    pub thinking: String,
+    pub options: HashMap<String, serde_json::Value>,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HostSettings {
@@ -14,6 +27,8 @@ pub struct HostSettings {
     pub pinned_collapsed: bool,
     pub pinned_order: Vec<String>,
     pub project_order: Vec<String>,
+    pub provider_preferences: HashMap<String, ProviderPreference>,
+    pub favorite_models: Vec<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -25,6 +40,7 @@ pub struct Settings {
     pub hosts: HashMap<String, HostSettings>,
     pub auto_connect: bool,
     pub ctrl_enter_send: bool,
+    pub sidebar_width: f32,
     pub chat: ChatSettings,
 }
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -76,7 +92,18 @@ impl Default for Settings {
             hosts: HashMap::new(),
             auto_connect: false,
             ctrl_enter_send: false,
+            sidebar_width: DEFAULT_SIDEBAR_WIDTH,
             chat: Default::default(),
+        }
+    }
+}
+impl Settings {
+    pub fn normalized_sidebar_width(&self) -> f32 {
+        if self.sidebar_width.is_finite() && self.sidebar_width > 0. {
+            self.sidebar_width
+                .clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH)
+        } else {
+            DEFAULT_SIDEBAR_WIDTH
         }
     }
 }
@@ -116,6 +143,7 @@ impl Settings {
             settings.ctrl_enter_send = false;
         }
         settings.appearance.normalize();
+        settings.sidebar_width = settings.normalized_sidebar_width();
         Ok(settings)
     }
     pub fn wallpaper_dir() -> Result<PathBuf> {

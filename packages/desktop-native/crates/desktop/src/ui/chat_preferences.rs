@@ -329,8 +329,11 @@ impl Desktop {
         let active = prompts.iter().rposition(|(s, _)| *s <= seq);
         const RAIL_WIDTH: f32 = 18.;
         const SLOT_HEIGHT: f32 = 14.;
-        const MAX_RAIL_HEIGHT: f32 = 420.;
-        let hovered = self.outline_hovered.filter(|&i| i < prompts.len());
+        const MAX_OUTLINE_TICKS: usize = 24;
+        const MAX_RAIL_HEIGHT: f32 = 340.;
+        let total = prompts.len();
+        let sampled = sample_outline_indices(total, MAX_OUTLINE_TICKS, active);
+        let hovered = self.outline_hovered.filter(|&i| i < total);
         let mut rail = div()
             .id("chat-outline")
             .w(px(RAIL_WIDTH))
@@ -340,8 +343,8 @@ impl Desktop {
             .flex()
             .flex_col()
             .gap_0();
-        for (i, (seq, _)) in prompts.iter().enumerate() {
-            let seq = *seq;
+        for (slot, &i) in sampled.iter().enumerate() {
+            let seq = prompts[i].0;
             let is_active = active == Some(i);
             let is_hovered = hovered == Some(i);
             let dot_width = if is_hovered {
@@ -353,7 +356,7 @@ impl Desktop {
             };
             rail = rail.child(
                 div()
-                    .id(("outline-prompt", i))
+                    .id(("outline-prompt", slot))
                     .w(px(RAIL_WIDTH))
                     .h(px(SLOT_HEIGHT))
                     .flex_none()
@@ -390,12 +393,17 @@ impl Desktop {
         // Render the preview card outside the scrollable rail so overflow clipping
         // cannot hide it, and omit interactive handlers so clicks pass through.
         let preview_card = hovered.and_then(|i| {
+            let slot = sampled.iter().position(|&idx| idx == i)?;
             let (_, preview) = prompts.get(i)?;
-            let preview = preview.trim().to_string();
+            let preview = if total > MAX_OUTLINE_TICKS {
+                format!("{}/{} · {}", i + 1, total, preview.trim())
+            } else {
+                preview.trim().to_string()
+            };
             let scroll_y = self.outline_scroll.offset().y.as_f32();
-            let rail_height = (prompts.len() as f32 * SLOT_HEIGHT).min(MAX_RAIL_HEIGHT);
+            let rail_height = (sampled.len() as f32 * SLOT_HEIGHT).min(MAX_RAIL_HEIGHT);
             let max_top = (rail_height - 32.).max(0.);
-            let top = (i as f32 * SLOT_HEIGHT + scroll_y - 8.).clamp(0., max_top);
+            let top = (slot as f32 * SLOT_HEIGHT + scroll_y - 8.).clamp(0., max_top);
             Some(
                 div()
                     .absolute()
@@ -464,9 +472,44 @@ impl Desktop {
             .into_any_element()
     }
 }
+pub(super) fn sample_outline_indices(
+    total: usize,
+    max_ticks: usize,
+    active: Option<usize>,
+) -> Vec<usize> {
+    if max_ticks == 0 || total == 0 {
+        return Vec::new();
+    }
+    if total <= max_ticks {
+        return (0..total).collect();
+    }
+    if max_ticks == 1 {
+        return vec![active.unwrap_or(0).min(total - 1)];
+    }
+    let mut indices: Vec<usize> = (0..max_ticks)
+        .map(|slot| ((slot * (total - 1)) + (max_ticks - 1) / 2) / (max_ticks - 1))
+        .collect();
+    indices.dedup();
+    if let Some(target) = active.filter(|&i| i < total)
+        && !indices.contains(&target)
+        && let Some((pos, _)) = indices
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, idx)| idx.abs_diff(target))
+    {
+        indices[pos] = target;
+        indices.sort_unstable();
+        indices.dedup();
+    }
+    indices
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{details_open, fold_for_display, fold_shell_calls, fold_turns, key_action};
+    use super::{
+        details_open, fold_for_display, fold_shell_calls, fold_turns, key_action,
+        sample_outline_indices,
+    };
     use crate::config::{ChatDisplay, ChatSettings, SendShortcut, Settings};
     use paseo_native_client::controller::SendBehavior;
     use paseo_native_protocol::{TimelineEntry, json};
@@ -594,6 +637,16 @@ mod tests {
         s.chat.send_shortcut = None;
         s.ctrl_enter_send = false;
         assert_eq!(key_action(&s, false, false, false, true), None);
+    }
+    #[test]
+    fn caps_long_outline_while_keeping_ends_and_active_prompt() {
+        assert_eq!(sample_outline_indices(5, 24, Some(2)), vec![0, 1, 2, 3, 4]);
+        let sampled = sample_outline_indices(100, 24, Some(57));
+        assert_eq!(sampled.len(), 24);
+        assert_eq!(sampled.first(), Some(&0));
+        assert_eq!(sampled.last(), Some(&99));
+        assert!(sampled.contains(&57));
+        assert!(sampled.windows(2).all(|w| w[0] < w[1]));
     }
     #[test]
     fn reasoning_preference_is_independent_of_tool_defaults_and_manual_override() {

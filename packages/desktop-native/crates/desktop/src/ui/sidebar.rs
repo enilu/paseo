@@ -219,8 +219,9 @@ impl Desktop {
         );
         let count = rows.len();
         let view = cx.entity().downgrade();
-        div()
-            .w(px(320.))
+        let sidebar_width = self.settings.normalized_sidebar_width();
+        let sidebar_body = div()
+            .w(px(sidebar_width))
             .flex_none()
             .h_full()
             .flex()
@@ -326,17 +327,33 @@ impl Desktop {
                 self.state.can_undo_workspace_archive && self.state.archived_workspace.is_some(),
                 |r| {
                     r.child(
-                        Button::new("undo-sidebar-archive")
-                            .label("撤销归档")
-                            .accessibility_label("撤销归档")
-                            .ghost()
-                            .w_full()
-                            .disabled(self.state.busy)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(id) = this.state.archived_workspace.clone() {
-                                    this.dispatch(Command::UndoWorkspaceArchive(id), cx);
-                                }
-                            })),
+                        div()
+                            .mx_2()
+                            .mb_2()
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(BORDER))
+                            .bg(rgb(HOVER))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(div().text_xs().text_color(rgb(TEXT)).child("已归档会话"))
+                            .child(
+                                Button::new("undo-sidebar-archive")
+                                    .label("撤销")
+                                    .accessibility_label("撤销归档")
+                                    .ghost()
+                                    .small()
+                                    .disabled(self.state.busy)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(id) = this.state.archived_workspace.clone() {
+                                            this.dispatch(Command::UndoWorkspaceArchive(id), cx);
+                                        }
+                                    })),
+                            ),
                     )
                 },
             )
@@ -393,6 +410,39 @@ impl Desktop {
                                 cx.notify();
                             },
                         )),
+                    ),
+            );
+        div()
+            .h_full()
+            .flex_none()
+            .flex()
+            .child(sidebar_body)
+            .child(
+                div()
+                    .id("sidebar-resize-handle")
+                    .w(px(5.))
+                    .h_full()
+                    .flex_none()
+                    .cursor_col_resize()
+                    .border_r_1()
+                    .border_color(
+                        rgb(if self.sidebar_resizing { GREEN } else { BORDER }).alpha(0.5),
+                    )
+                    .hover(|s| s.border_color(rgb(GREEN)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                            if event.click_count >= 2 {
+                                this.settings.sidebar_width = crate::config::DEFAULT_SIDEBAR_WIDTH;
+                                this.sidebar_resizing = false;
+                                if !this.temporary_connection {
+                                    let _ = this.settings.save();
+                                }
+                            } else {
+                                this.sidebar_resizing = true;
+                            }
+                            cx.notify();
+                        }),
                     ),
             )
             .into_any_element()

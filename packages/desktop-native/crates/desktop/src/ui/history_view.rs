@@ -75,6 +75,7 @@ impl Desktop {
             .and_then(|i| self.history_views.remove(i))
             .map(|(_, v)| v);
         self.markdown.clear();
+        self.markdown_order.clear();
         self.detail_overrides.clear();
         self.expanded_turns.clear();
         if let Some(saved) = saved.filter(|v| {
@@ -87,6 +88,7 @@ impl Desktop {
         }) {
             self.list = saved.list;
             self.markdown = saved.markdown;
+            self.markdown_order = self.markdown.keys().cloned().collect();
             self.detail_overrides = saved.details;
             self.expanded_turns = saved.turns;
             // Reuse the saved scroll owner and layout; live catch-up splices into it below.
@@ -101,5 +103,29 @@ impl Desktop {
     pub(super) fn follow_latest(&mut self) {
         self.list.set_follow_mode(FollowMode::Tail);
         self.list.scroll_to_end();
+    }
+    pub(super) fn maybe_auto_load_older(&mut self, cx: &mut Context<Self>) {
+        if self.active_draft().is_some()
+            || !self.state.ready
+            || self.state.busy
+            || self.state.view_loading
+            || !self.state.timeline.has_older
+            || self.state.active_agent.is_empty()
+            || self.list.max_offset_for_scrollbar().y <= px(0.)
+        {
+            return;
+        }
+        if self.list.logical_scroll_top().item_ix > 1 {
+            return;
+        }
+        let guard = (
+            self.state.active_agent.clone(),
+            self.state.timeline.revision,
+        );
+        if self.auto_older_key.as_ref() == Some(&guard) {
+            return;
+        }
+        self.auto_older_key = Some(guard);
+        self.dispatch(Command::Older, cx);
     }
 }

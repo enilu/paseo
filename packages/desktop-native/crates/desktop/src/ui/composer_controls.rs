@@ -334,15 +334,65 @@ fn can_change(state: &Snapshot, agent: &Value) -> bool {
         && !agent["archivedAt"].is_string()
 }
 
+fn favorite_key(provider: &str, model_id: &str) -> String {
+    format!("{provider}:{model_id}")
+}
+
+fn preferred_for_provider(
+    provider: &Value,
+    requested_model: &str,
+    pref: Option<&crate::config::ProviderPreference>,
+) -> (String, String, String, serde_json::Map<String, Value>) {
+    let (default_model, default_mode, default_thinking) =
+        default_for_provider(provider, requested_model);
+    let Some(pref) = pref else {
+        return (
+            default_model,
+            default_mode,
+            default_thinking,
+            serde_json::Map::new(),
+        );
+    };
+    let model = if !requested_model.is_empty() {
+        requested_model.to_string()
+    } else if !pref.model.is_empty()
+        && provider["models"].as_array().is_some_and(|ms| {
+            ms.iter()
+                .any(|m| text(m, "id") == pref.model && m["isSelectable"] != false)
+        })
+    {
+        pref.model.clone()
+    } else {
+        default_model
+    };
+    let mode = if !pref.mode.is_empty()
+        && provider["modes"]
+            .as_array()
+            .is_some_and(|ms| ms.iter().any(|m| text(m, "id") == pref.mode))
+    {
+        pref.mode.clone()
+    } else {
+        default_mode
+    };
+    let thinking = reconcile_thinking_for_model(provider, &model, &pref.thinking);
+    let mut options = serde_json::Map::new();
+    for (k, v) in &pref.options {
+        options.insert(k.clone(), v.clone());
+    }
+    (model, mode, thinking, options)
+}
+
 fn model_picker_item(
     label: &str,
     description: &str,
     selected: bool,
+    favorite: Option<(String, bool)>,
     view: WeakEntity<Desktop>,
     value: String,
 ) -> AnyElement {
     let id = SharedString::from(format!("model-picker-item-{value}"));
     let click_value = value.clone();
+    let star_view = view.clone();
     div()
         .id(id)
         .w_full()
@@ -364,7 +414,31 @@ fn model_picker_item(
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().flex_1().text_sm().child(label.to_string()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .child(label.to_string()),
+                )
+                .when_some(favorite, |r, (fav_key, is_fav)| {
+                    r.child(
+                        div()
+                            .id(SharedString::from(format!("fav-model-{fav_key}")))
+                            .px_1()
+                            .text_xs()
+                            .text_color(rgb(if is_fav { 0xe6b450 } else { SUBTLE }))
+                            .hover(|s| s.text_color(rgb(0xe6b450)))
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                let _ = star_view.update(cx, |this, cx| {
+                                    this.toggle_favorite_model(&fav_key, cx);
+                                });
+                            })
+                            .child(if is_fav { "★" } else { "☆" }),
+                    )
+                })
                 .when(selected, |r| {
                     r.child(
                         Icon::new(gpui_kit::assets::IconName::Check)
@@ -427,6 +501,9 @@ impl Desktop {
             .dropdown_caret(true)
             .disabled(disabled)
             .accessibility_label("选择模型和 Provider");
+        let favorites = self.settings.host().favorite_models;
+        let retry_cwd = text(&self.current_agent(), "cwd").to_string();
+        let providers_error = self.state.providers_error.clone();
         let content_view = view.clone();
         let active_provider_for_content = provider_id.to_string();
         Popover::new("composer-model-picker")
@@ -506,19 +583,88 @@ impl Desktop {
                     .flex_col()
                     .gap_1()
                     .overflow_y_scrollbar();
+                if query.trim().is_empty() && !favorites.is_empty() {
+                    let mut fav_items = Vec::new();
+                    for provider in &providers {
+                        let pid = text(provider, "provider");
+                        if let Some(items) = provider["models"].as_array() {
+                            for model in items {
+                                let mid = text(model, "id");
+                                let fkey = favorite_key(pid, mid);
+                                if favorites.contains(&fkey) {
+                                    let lbl = if text(model, "label").is_empty() {
+                                        mid.to_string()
+                                    } else {
+                                        text(model, "label").to_string()
+                                    };
+                                    fav_items.push((
+                                        pid.to_string(),
+                                        mid.to_string(),
+                                        lbl,
+                                        text(model, "description").to_string(),
+                                        fkey,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    if !fav_items.is_empty() {
+                        models = models.child(
+                            div()
+                                .px_2()
+                                .py_1()
+                                .text_xs()
+                                .text_color(rgb(MUTED))
+                                .child("收藏模型"),
+                        );
+                        for (pid, mid, lbl, desc, fkey) in fav_items {
+                            let value = encode_model_choice(&pid, &mid);
+                            let is_sel = pid == active_provider_for_content
+                                && mid == selected_model
+                                && selected_provider == pid;
+                            models = models.child(model_picker_item(
+                                &lbl,
+                                &desc,
+                                is_sel,
+                                Some((fkey, true)),
+                                content_view.clone(),
+                                value,
+                            ));
+                        }
+                    }
+                }
                 if let Some(provider) = current {
                     let provider_name = if text(provider, "displayName").is_empty() {
                         selected_provider.clone()
                     } else {
                         text(provider, "displayName").to_string()
                     };
+                    let has_error = !providers_error.is_empty()
+                        || text(provider, "status") == "error"
+                        || !text(provider, "error").is_empty();
                     models = models.child(
                         div()
                             .px_2()
                             .py_1()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child(provider_name),
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().text_xs().text_color(rgb(MUTED)).child(provider_name))
+                            .when(has_error, |r| {
+                                let retry_view = content_view.clone();
+                                let cwd = retry_cwd.clone();
+                                r.child(
+                                    Button::new("retry-model-provider")
+                                        .label("重试")
+                                        .ghost()
+                                        .small()
+                                        .on_click(move |_, _, cx| {
+                                            let _ = retry_view.update(cx, |this, cx| {
+                                                this.dispatch(Command::Providers(cwd.clone()), cx);
+                                            });
+                                        }),
+                                )
+                            }),
                     );
                     {
                         let click_view = content_view.clone();
@@ -529,6 +675,7 @@ impl Desktop {
                             "默认模型",
                             "",
                             is_selected,
+                            None,
                             click_view,
                             value,
                         ));
@@ -549,12 +696,15 @@ impl Desktop {
                             {
                                 continue;
                             }
+                            let fkey = favorite_key(&selected_provider, &id);
+                            let is_fav = favorites.contains(&fkey);
                             let click_view = content_view.clone();
                             let value = encode_model_choice(&selected_provider, &id);
                             models = models.child(model_picker_item(
                                 &label,
                                 &description,
                                 id == selected_model,
+                                Some((fkey, is_fav)),
                                 click_view,
                                 value,
                             ));
@@ -694,7 +844,56 @@ impl Desktop {
             });
         }
     }
+    fn toggle_favorite_model(&mut self, fav_key: &str, cx: &mut Context<Self>) {
+        let favs = &mut self.settings.host_mut().favorite_models;
+        if let Some(pos) = favs.iter().position(|k| k == fav_key) {
+            favs.remove(pos);
+        } else {
+            favs.push(fav_key.to_string());
+        }
+        if !self.temporary_connection {
+            let _ = self.settings.save();
+        }
+        cx.notify();
+    }
+    fn remember_provider_pref(&mut self, provider: &str, field: &str, value: &str) {
+        if provider.is_empty() {
+            return;
+        }
+        let pref = self
+            .settings
+            .host_mut()
+            .provider_preferences
+            .entry(provider.to_string())
+            .or_default();
+        match field {
+            "model" => pref.model = value.to_string(),
+            "mode" => pref.mode = value.to_string(),
+            "thinking" => pref.thinking = value.to_string(),
+            _ => return,
+        }
+        if !self.temporary_connection {
+            let _ = self.settings.save();
+        }
+    }
+    fn remember_provider_option(&mut self, provider: &str, key: &str, value: &Value) {
+        if provider.is_empty() || key.is_empty() {
+            return;
+        }
+        let pref = self
+            .settings
+            .host_mut()
+            .provider_preferences
+            .entry(provider.to_string())
+            .or_default();
+        pref.options.insert(key.to_string(), value.clone());
+        if !self.temporary_connection {
+            let _ = self.settings.save();
+        }
+    }
     fn apply_option_control(&mut self, key: String, value: Value, cx: &mut Context<Self>) {
+        let active_provider = text(&self.effective_agent(), "provider").to_string();
+        self.remember_provider_option(&active_provider, &key, &value);
         if self.active_draft().is_some() {
             if self.draft_submitting.is_some() {
                 return;
@@ -914,13 +1113,20 @@ impl Desktop {
                     staged.thinking = next_thinking;
                 }
             } else {
-                let (model, mode, thinking) = default_for_provider(&provider_val, &target_model);
+                let (model, mode, thinking, options) = preferred_for_provider(
+                    &provider_val,
+                    &target_model,
+                    self.settings
+                        .host()
+                        .provider_preferences
+                        .get(&target_provider),
+                );
                 self.staged_provider_switch = Some(super::StagedProviderSwitch {
                     provider: target_provider,
                     model,
                     mode,
                     thinking,
-                    options: serde_json::Map::new(),
+                    options,
                 });
             }
             self.provider_controls_requested = None;
@@ -930,6 +1136,7 @@ impl Desktop {
             return;
         }
         let value = target_model;
+        self.remember_provider_pref(text(&live_agent, "provider"), field, &value);
         if self.stress {
             // Preview is isolated from the network and saved configuration.
             if let Some(a) = self

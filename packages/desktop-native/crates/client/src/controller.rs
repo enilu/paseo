@@ -107,6 +107,13 @@ pub enum Command {
         request_key: String,
         draft_config: Value,
     },
+    ListCommands {
+        agent_id: String,
+    },
+    ListFiles {
+        cwd: String,
+        path: String,
+    },
     ConfigureOption {
         agent_id: String,
         provider: String,
@@ -197,6 +204,11 @@ pub struct Snapshot {
     pub provider_controls_key: String,
     pub provider_controls: Vec<Value>,
     pub provider_controls_options: Value,
+    pub commands_agent: String,
+    pub commands: Vec<Value>,
+    pub explorer_cwd: String,
+    pub explorer_path: String,
+    pub explorer_entries: Vec<Value>,
     pub outline: Value,
     pub usage: crate::usage::UsageSnapshot,
     pub uploaded_file: Option<(String, crate::uploads::UploadedAttachment)>,
@@ -331,6 +343,14 @@ pub fn start(runtime: &tokio::runtime::Handle, config: ConnectionConfig) -> Work
                                         if let Command::ProviderControls { request_key, draft_config } = command {
                                             session.load_provider_controls(request_key, draft_config, &view_events, &mut view_tasks);
                                             updates_tx.send_replace(session.state.clone());
+                                            continue;
+                                        }
+                                        if let Command::ListCommands { agent_id } = command {
+                                            session.load_commands(agent_id, &view_events, &mut view_tasks);
+                                            continue;
+                                        }
+                                        if let Command::ListFiles { cwd, path } = command {
+                                            session.load_files(cwd, path, &view_events, &mut view_tasks);
                                             continue;
                                         }
                                         if matches!(command,Command::CancelShare) {
@@ -844,8 +864,10 @@ impl Session {
                 self.upsert_project(project.clone());
             }
             Command::Outline => bail!("Outline must run through the view scheduler"),
-            Command::ProviderControls { .. } => {
-                bail!("ProviderControls must run through the view scheduler")
+            Command::ProviderControls { .. }
+            | Command::ListCommands { .. }
+            | Command::ListFiles { .. } => {
+                bail!("Background read must run through the view scheduler")
             }
             Command::PinWorkspace {
                 workspace_id,
