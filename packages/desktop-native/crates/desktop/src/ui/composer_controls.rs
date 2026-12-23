@@ -25,21 +25,96 @@ fn decode_model_choice(value: &str) -> (&str, &str) {
         .split_once(MODEL_PROVIDER_SEPARATOR)
         .unwrap_or(("", value))
 }
+fn find_model<'a>(provider: &'a Value, model_id: &str) -> Option<&'a Value> {
+    let models = provider["models"].as_array()?;
+    let trimmed = model_id.trim();
+    if !trimmed.is_empty() {
+        if let Some(exact) = models.iter().find(|m| text(m, "id") == trimmed) {
+            return Some(exact);
+        }
+        if let Some(alias) = models.iter().find(|m| {
+            m["aliases"]
+                .as_array()
+                .is_some_and(|aliases| aliases.iter().any(|a| a.as_str() == Some(trimmed)))
+        }) {
+            return Some(alias);
+        }
+    }
+    models
+        .iter()
+        .find(|m| m["isDefault"] == true && m["isSelectable"] != false)
+        .or_else(|| models.iter().find(|m| m["isSelectable"] != false))
+        .or_else(|| models.first())
+}
+fn provider_by_id<'a>(state: &'a Snapshot, provider_id: &str) -> &'a Value {
+    state
+        .providers
+        .iter()
+        .find(|p| text(p, "provider") == provider_id)
+        .unwrap_or(&Value::Null)
+}
+fn default_for_provider(provider: &Value, requested_model: &str) -> (String, String, String) {
+    let model = if !requested_model.is_empty() {
+        requested_model.to_string()
+    } else {
+        provider["models"]
+            .as_array()
+            .and_then(|models| {
+                models
+                    .iter()
+                    .find(|m| m["isDefault"] == true && m["isSelectable"] != false)
+                    .or_else(|| models.iter().find(|m| m["isSelectable"] != false))
+            })
+            .map(|m| text(m, "id").to_string())
+            .unwrap_or_default()
+    };
+    let mode = text(provider, "defaultModeId")
+        .to_string()
+        .if_empty_or_else(|| {
+            provider["modes"]
+                .as_array()
+                .and_then(|modes| modes.first())
+                .map(|m| text(m, "id").to_string())
+                .unwrap_or_default()
+        });
+    let thinking = find_model(provider, &model)
+        .map(default_thinking_for_model)
+        .unwrap_or_default();
+    (model, mode, thinking)
+}
+fn default_thinking_for_model(model: &Value) -> String {
+    let explicit = text(model, "defaultThinkingOptionId");
+    if !explicit.is_empty() {
+        return explicit.to_string();
+    }
+    model["thinkingOptions"]
+        .as_array()
+        .and_then(|opts| opts.first())
+        .map(|o| text(o, "id").to_string())
+        .unwrap_or_default()
+}
+trait EmptyFallback {
+    fn if_empty_or_else(self, f: impl FnOnce() -> String) -> String;
+}
+impl EmptyFallback for String {
+    fn if_empty_or_else(self, f: impl FnOnce() -> String) -> String {
+        if self.is_empty() { f() } else { self }
+    }
+}
 fn options(agent: &Value, provider: &Value, field: &str) -> Vec<Choice> {
     let values = match field {
         "model" => provider["models"].as_array(),
         "mode" => agent["availableModes"]
             .as_array()
-            .or_else(|| provider["modes"].as_array()),
-        _ => provider["models"]
-            .as_array()
-            .and_then(|models| {
-                models.iter().find(|m| {
-                    text(m, "id") == text(agent, "model")
-                        || (text(agent, "model").is_empty() && m["isDefault"] == true)
-                })
-            })
-            .and_then(|m| m["thinkingOptions"].as_array()),
+            .filter(|modes| !modes.is_empty())
+            .or_else(|| {
+                provider["modes"]
+                    .as_array()
+                    .filter(|modes| !modes.is_empty())
+            }),
+        _ => find_model(provider, text(agent, "model"))
+            .and_then(|m| m["thinkingOptions"].as_array())
+            .filter(|opts| !opts.is_empty()),
     };
     let mut choices = Vec::new();
     if field != "mode" {
@@ -56,7 +131,107 @@ fn options(agent: &Value, provider: &Value, field: &str) -> Vec<Choice> {
         });
     }
     choices.extend(values.into_iter().flatten().map(|v| Choice::from(v, "id")));
+    if field == "thinking" {
+        let current = text(agent, "thinkingOptionId");
+        if values.is_some() && !current.is_empty() && !choices.iter().any(|c| c.id == current) {
+            choices.push(Choice {
+                id: current.to_string(),
+                label: current.to_string(),
+                description: String::new(),
+                unavailable: false,
+            });
+        }
+    }
     choices
+}
+fn apply_provider_switch_to_draft(
+    setup: &mut Value,
+    target_provider: &str,
+    requested_model: &str,
+    provider_val: &Value,
+) {
+    let (model, mode, thinking) = default_for_provider(provider_val, requested_model);
+    setup["provider"] = json!(target_provider);
+    setup["model"] = json!(model);
+    setup["availableModes"] = provider_val
+        .get("modes")
+        .filter(|m| m.is_array())
+        .cloned()
+        .unwrap_or(Value::Null);
+    setup["currentModeId"] = json!(mode);
+    setup["thinkingOptionId"] = json!(thinking);
+    setup["options"] = json!({});
+    setup["controls"] = json!([]);
+}
+fn reconcile_thinking_for_model(
+    provider_val: &Value,
+    model_id: &str,
+    current_thinking: &str,
+) -> String {
+    let Some(model) = find_model(provider_val, model_id) else {
+        return String::new();
+    };
+    let Some(opts) = model["thinkingOptions"]
+        .as_array()
+        .filter(|o| !o.is_empty())
+    else {
+        return String::new();
+    };
+    if !current_thinking.is_empty() && opts.iter().any(|o| text(o, "id") == current_thinking) {
+        return current_thinking.to_string();
+    }
+    default_thinking_for_model(model)
+}
+fn draft_controls_config(agent: &Value, cwd: &str) -> Option<(String, Value)> {
+    let provider = text(agent, "provider");
+    if provider.is_empty() || cwd.trim().is_empty() {
+        return None;
+    }
+    let mut cfg = json!({
+        "provider": provider,
+        "cwd": cwd.trim(),
+    });
+    for (wire, key) in [
+        ("model", "model"),
+        ("modeId", "currentModeId"),
+        ("thinkingOptionId", "thinkingOptionId"),
+    ] {
+        let value = text(agent, key);
+        if !value.is_empty() {
+            cfg[wire] = json!(value);
+        }
+    }
+    if let Some(opts) = agent["options"].as_object().filter(|m| !m.is_empty()) {
+        cfg["providerOptions"] = Value::Object(opts.clone());
+    }
+    let key = serde_json::to_string(&cfg).ok()?;
+    Some((key, cfg))
+}
+fn read_toggle_value(control: &Value, options: &Value) -> bool {
+    let key = text(control, "key");
+    options
+        .get(key)
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| control["defaultValue"].as_bool().unwrap_or(false))
+}
+fn read_select_value(control: &Value, options: &Value) -> String {
+    let key = text(control, "key");
+    if let Some(value) = options.get(key).and_then(Value::as_str)
+        && control["choices"]
+            .as_array()
+            .is_some_and(|choices| choices.iter().any(|c| text(c, "value") == value))
+    {
+        return value.to_string();
+    }
+    text(control, "defaultValue").to_string()
+}
+fn is_control_active(control: &Value, options: &Value) -> bool {
+    if text(control, "type") == "toggle" {
+        read_toggle_value(control, options)
+    } else {
+        let value = read_select_value(control, options);
+        !value.is_empty() && value != text(control, "defaultValue")
+    }
 }
 /// Groups toolbar options under headed sections like the original model browser.
 fn grouped_options(
@@ -114,14 +289,12 @@ fn grouped_model_options(
             continue;
         };
         let mut items = Vec::new();
-        if provider_id == active_provider {
-            items.push(Choice {
-                id: encode_model_choice(provider_id, ""),
-                label: "默认模型".into(),
-                description: String::new(),
-                unavailable: false,
-            });
-        }
+        items.push(Choice {
+            id: encode_model_choice(provider_id, ""),
+            label: "默认模型".into(),
+            description: String::new(),
+            unavailable: false,
+        });
         items.extend(models.iter().map(|model| {
             let mut choice = Choice::from(model, "id");
             choice.id = encode_model_choice(provider_id, &choice.id);
@@ -232,18 +405,19 @@ impl Desktop {
         } else {
             self.model_picker_provider.clone()
         };
-        let selected_model = self
-            .staged_provider_switch
-            .as_ref()
-            .filter(|s| s.provider == selected_provider)
-            .map(|s| s.model.clone())
-            .unwrap_or_else(|| text(&self.current_agent(), "model").to_string());
+        let effective = self.effective_agent();
+        let effective_provider = text(&effective, "provider").to_string();
+        let selected_model = if selected_provider == effective_provider {
+            text(&effective, "model").to_string()
+        } else {
+            String::new()
+        };
         let query = self.model_picker_search.read(cx).value().to_string();
         let search = self.model_picker_search.clone();
         let view = cx.entity().downgrade();
         let open_view = view.clone();
         let selected_provider_for_open = provider_id.to_string();
-        let provider_for_icon = selected_provider.clone();
+        let provider_for_icon = provider_id.to_string();
         let trigger = Button::new("composer-model-picker-trigger")
             .label(title.to_string())
             .icon(crate::assets::provider_icon(&provider_for_icon))
@@ -346,13 +520,15 @@ impl Desktop {
                             .text_color(rgb(MUTED))
                             .child(provider_name),
                     );
-                    if selected_provider == active_provider_for_content {
+                    {
                         let click_view = content_view.clone();
                         let value = encode_model_choice(&selected_provider, "");
+                        let is_selected = selected_provider == active_provider_for_content
+                            && selected_model.is_empty();
                         models = models.child(model_picker_item(
                             "默认模型",
                             "",
-                            selected_model.is_empty(),
+                            is_selected,
                             click_view,
                             value,
                         ));
@@ -401,28 +577,114 @@ impl Desktop {
             })
             .into_any_element()
     }
+    fn effective_agent(&self) -> Value {
+        let mut agent = self.current_agent();
+        let is_draft = self.active_draft().is_some();
+        let use_dynamic_controls = is_draft || self.staged_provider_switch.is_some();
+        if !is_draft && let Some(staged) = self.staged_provider_switch.as_ref() {
+            let target_provider = provider_by_id(&self.state, &staged.provider);
+            agent["provider"] = json!(staged.provider);
+            agent["model"] = json!(staged.model);
+            agent["currentModeId"] = json!(staged.mode);
+            agent["thinkingOptionId"] = json!(staged.thinking);
+            agent["availableModes"] = target_provider
+                .get("modes")
+                .filter(|m| m.is_array())
+                .cloned()
+                .unwrap_or(Value::Null);
+            let mut merged = serde_json::Map::new();
+            if let Some(resolved) = self.state.provider_controls_options.as_object() {
+                merged.extend(resolved.clone());
+            }
+            merged.extend(staged.options.clone());
+            agent["options"] = Value::Object(merged);
+            agent["controls"] = json!([]);
+        }
+        if use_dynamic_controls {
+            let cwd = text(&agent, "cwd").to_string();
+            let desired_key = draft_controls_config(&agent, &cwd).map(|(k, _)| k);
+            if desired_key.as_deref() == Some(self.state.provider_controls_key.as_str()) {
+                agent["controls"] = json!(self.state.provider_controls);
+                if !is_draft {
+                    let mut merged = serde_json::Map::new();
+                    if let Some(resolved) = self.state.provider_controls_options.as_object() {
+                        merged.extend(resolved.clone());
+                    }
+                    if let Some(staged) = self.staged_provider_switch.as_ref() {
+                        merged.extend(staged.options.clone());
+                    }
+                    agent["options"] = Value::Object(merged);
+                } else if let Some(resolved) = self.state.provider_controls_options.as_object() {
+                    let mut merged = resolved.clone();
+                    if let Some(edits) = agent["options"].as_object() {
+                        merged.extend(edits.clone());
+                    }
+                    agent["options"] = Value::Object(merged);
+                }
+            } else {
+                agent["controls"] = json!([]);
+            }
+        }
+        agent
+    }
+    pub(super) fn ensure_provider_controls(&mut self, cx: &mut Context<Self>) {
+        if !self.state.ready || self.stress {
+            return;
+        }
+        let is_draft = self.active_draft().is_some();
+        if !is_draft && self.staged_provider_switch.is_none() {
+            return;
+        }
+        let mut probe = self.current_agent();
+        if !is_draft && let Some(staged) = self.staged_provider_switch.as_ref() {
+            probe["provider"] = json!(staged.provider);
+            probe["model"] = json!(staged.model);
+            probe["currentModeId"] = json!(staged.mode);
+            probe["thinkingOptionId"] = json!(staged.thinking);
+            probe["options"] = Value::Object(staged.options.clone());
+        }
+        let cwd = self
+            .active_draft()
+            .map(|d| d.path.clone())
+            .filter(|p| !p.trim().is_empty())
+            .unwrap_or_else(|| text(&probe, "cwd").to_string());
+        let Some((request_key, draft_config)) = draft_controls_config(&probe, &cwd) else {
+            return;
+        };
+        if self.provider_controls_requested.as_deref() == Some(request_key.as_str()) {
+            return;
+        }
+        self.provider_controls_requested = Some(request_key.clone());
+        self.dispatch(
+            Command::ProviderControls {
+                request_key,
+                draft_config,
+            },
+            cx,
+        );
+    }
     fn toolbar_options(&self, field: &str) -> Vec<Choice> {
-        let agent = self.current_agent();
-        let provider = self
-            .state
-            .providers
-            .iter()
-            .find(|p| p["provider"] == agent["provider"])
-            .unwrap_or(&Value::Null);
+        let agent = self.effective_agent();
+        let provider = provider_of(&self.state, &agent);
         options(&agent, provider, field)
     }
     pub(super) fn sync_toolbar_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let agent = self.current_agent();
+        let agent = self.effective_agent();
+        let provider = provider_of(&self.state, &agent);
         for (field, picker) in [
             ("model", &self.toolbar_model),
             ("mode", &self.toolbar_mode),
             ("thinking", &self.toolbar_thinking),
         ] {
             let (groups, selected) = if field == "model" {
-                grouped_model_options(&self.state, &agent, self.staged_provider_switch.as_ref())
+                grouped_model_options(
+                    &self.state,
+                    &self.current_agent(),
+                    self.staged_provider_switch.as_ref(),
+                )
             } else {
                 (
-                    grouped_options(&agent, provider_of(&self.state, &agent), field),
+                    grouped_options(&agent, provider, field),
                     text(&agent, actual_key(field)).to_string(),
                 )
             };
@@ -432,6 +694,56 @@ impl Desktop {
             });
         }
     }
+    fn apply_option_control(&mut self, key: String, value: Value, cx: &mut Context<Self>) {
+        if self.active_draft().is_some() {
+            if self.draft_submitting.is_some() {
+                return;
+            }
+            if let Some(d) = self.active_draft_mut() {
+                if !d.setup["options"].is_object() {
+                    d.setup["options"] = json!({});
+                }
+                d.setup["options"][&key] = value;
+            }
+            self.persist_fork_drafts();
+            cx.notify();
+            return;
+        }
+        if let Some(staged) = self.staged_provider_switch.as_mut() {
+            staged.options.insert(key, value);
+            cx.notify();
+            return;
+        }
+        let agent = self.current_agent();
+        if !can_change(&self.state, &agent) {
+            return;
+        }
+        if self.stress {
+            if let Some(a) = self
+                .state
+                .agents
+                .iter_mut()
+                .find(|a| a["id"] == agent["id"])
+            {
+                if !a["options"].is_object() {
+                    a["options"] = json!({});
+                }
+                a["options"][&key] = value;
+            }
+            cx.notify();
+            return;
+        }
+        self.dispatch(
+            Command::ConfigureOption {
+                agent_id: text(&agent, "id").into(),
+                provider: text(&agent, "provider").into(),
+                key,
+                value,
+            },
+            cx,
+        );
+        cx.notify();
+    }
     pub(super) fn apply_toolbar_choice(
         &mut self,
         field: &str,
@@ -439,51 +751,117 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let agent = self.current_agent();
+        let live_agent = self.current_agent();
+        let effective = self.effective_agent();
         let (target_provider, target_model) = if field == "model" {
             let (provider, model) = decode_model_choice(&value);
             (
                 if provider.is_empty() {
-                    text(&agent, "provider").to_string()
+                    text(&effective, "provider").to_string()
                 } else {
                     provider.to_string()
                 },
                 model.to_string(),
             )
         } else {
-            (text(&agent, "provider").to_string(), value.clone())
+            (text(&effective, "provider").to_string(), value.clone())
         };
         // Restore the acknowledged value until the daemon accepts the change.
         self.sync_toolbar_controls(window, cx);
         if self.active_draft().is_some() {
+            if self.draft_submitting.is_some() {
+                return;
+            }
             if field == "model" {
-                if let Some(d) = self.active_draft_mut() {
-                    d.setup["provider"] = json!(target_provider);
-                    d.setup["model"] = json!(target_model);
+                let current_provider = text(&live_agent, "provider").to_string();
+                let target_provider_val = provider_by_id(&self.state, &target_provider).clone();
+                if target_provider != current_provider {
+                    if let Some(d) = self.active_draft_mut() {
+                        apply_provider_switch_to_draft(
+                            &mut d.setup,
+                            &target_provider,
+                            &target_model,
+                            &target_provider_val,
+                        );
+                    }
+                    self.provider_controls_requested = None;
+                } else {
+                    let current_thinking = text(&live_agent, "thinkingOptionId").to_string();
+                    let next_thinking = reconcile_thinking_for_model(
+                        &target_provider_val,
+                        &target_model,
+                        &current_thinking,
+                    );
+                    if let Some(d) = self.active_draft_mut() {
+                        d.setup["model"] = json!(target_model);
+                        d.setup["thinkingOptionId"] = json!(next_thinking);
+                    }
+                    self.provider_controls_requested = None;
                 }
                 self.persist_fork_drafts();
                 self.sync_toolbar_controls(window, cx);
+                self.ensure_provider_controls(cx);
                 cx.notify();
                 return;
             }
-            if self.draft_submitting.is_none()
-                && self
-                    .toolbar_options(field)
-                    .iter()
-                    .any(|c| c.id == target_model && !c.unavailable)
+            if self
+                .toolbar_options(field)
+                .iter()
+                .any(|c| c.id == target_model && !c.unavailable)
             {
                 if let Some(d) = self.active_draft_mut() {
                     d.setup[actual_key(field)] = json!(target_model);
                 }
+                self.provider_controls_requested = None;
                 self.sync_toolbar_controls(window, cx);
+                self.ensure_provider_controls(cx);
                 self.persist_fork_drafts();
                 cx.notify();
             }
             return;
         }
-        if field == "model" && target_provider == text(&agent, "provider") {
-            self.staged_provider_switch = None;
+        if field == "model" && target_provider == text(&live_agent, "provider") {
+            let had_staged = self.staged_provider_switch.take().is_some();
+            if had_staged {
+                self.provider_controls_requested = None;
+            }
             self.sync_toolbar_controls(window, cx);
+            if text(&live_agent, "model") == target_model {
+                cx.notify();
+                return;
+            }
+        }
+        if field != "model"
+            && let Some(staged) = self.staged_provider_switch.as_ref()
+        {
+            if !self
+                .toolbar_options(field)
+                .iter()
+                .any(|c| c.id == target_model && !c.unavailable)
+            {
+                cx.notify();
+                return;
+            }
+            let current = match field {
+                "mode" => staged.mode.as_str(),
+                _ => staged.thinking.as_str(),
+            };
+            if current == target_model {
+                cx.notify();
+                return;
+            }
+            if let Some(staged) = self.staged_provider_switch.as_mut() {
+                if field == "mode" {
+                    staged.mode = target_model;
+                } else {
+                    staged.thinking = target_model;
+                }
+            }
+            self.provider_controls_requested = None;
+            self.sync_toolbar_controls(window, cx);
+            self.ensure_provider_controls(cx);
+            cx.notify();
+            return;
         }
         let valid_choice = if field == "model" {
             self.state
@@ -502,27 +880,52 @@ impl Desktop {
                 .iter()
                 .any(|c| c.id == target_model && !c.unavailable)
         };
-        if !can_change(&self.state, &agent)
-            || (field != "model" && text(&agent, actual_key(field)) == target_model)
+        if !can_change(&self.state, &live_agent)
+            || (field != "model" && text(&live_agent, actual_key(field)) == target_model)
             || (field == "model"
-                && target_provider == text(&agent, "provider")
-                && text(&agent, "model") == target_model)
+                && target_provider == text(&live_agent, "provider")
+                && text(&live_agent, "model") == target_model)
             || !valid_choice
         {
             cx.notify();
             return;
         }
-        if field == "model" && target_provider != text(&agent, "provider") {
+        if field == "model" && target_provider != text(&live_agent, "provider") {
             if !self.state.can_switch_provider {
                 self.local_error = "当前主机不支持会话中的 Provider 切换".into();
                 cx.notify();
                 return;
             }
-            self.staged_provider_switch = Some(super::StagedProviderSwitch {
-                provider: target_provider,
-                model: target_model,
-            });
+            let provider_val = provider_by_id(&self.state, &target_provider).clone();
+            let same_staged = self
+                .staged_provider_switch
+                .as_ref()
+                .is_some_and(|s| s.provider == target_provider);
+            if same_staged {
+                let current_thinking = self
+                    .staged_provider_switch
+                    .as_ref()
+                    .map(|s| s.thinking.clone())
+                    .unwrap_or_default();
+                let next_thinking =
+                    reconcile_thinking_for_model(&provider_val, &target_model, &current_thinking);
+                if let Some(staged) = self.staged_provider_switch.as_mut() {
+                    staged.model = target_model;
+                    staged.thinking = next_thinking;
+                }
+            } else {
+                let (model, mode, thinking) = default_for_provider(&provider_val, &target_model);
+                self.staged_provider_switch = Some(super::StagedProviderSwitch {
+                    provider: target_provider,
+                    model,
+                    mode,
+                    thinking,
+                    options: serde_json::Map::new(),
+                });
+            }
+            self.provider_controls_requested = None;
             self.sync_toolbar_controls(window, cx);
+            self.ensure_provider_controls(cx);
             cx.notify();
             return;
         }
@@ -533,7 +936,7 @@ impl Desktop {
                 .state
                 .agents
                 .iter_mut()
-                .find(|a| a["id"] == agent["id"])
+                .find(|a| a["id"] == live_agent["id"])
             {
                 a[actual_key(field)] = json!(value);
             }
@@ -541,8 +944,8 @@ impl Desktop {
         } else {
             self.dispatch(
                 Command::Configure {
-                    agent_id: text(&agent, "id").into(),
-                    provider: text(&agent, "provider").into(),
+                    agent_id: text(&live_agent, "id").into(),
+                    provider: text(&live_agent, "provider").into(),
                     field: field.into(),
                     value: (!value.is_empty()).then_some(value),
                 },
@@ -552,14 +955,14 @@ impl Desktop {
         cx.notify();
     }
     pub(super) fn toolbar_controls(&self, _cx: &mut Context<Self>) -> AnyElement {
-        let a = self.current_agent();
-        let staged_model = self.staged_provider_switch.as_ref();
+        let a = self.effective_agent();
+        let active_provider = text(&a, "provider");
         let disabled = if self.active_draft().is_some() {
             self.draft_submitting.is_some()
                 || self.state.providers_loading
                 || !self.state.providers_error.is_empty()
         } else {
-            !can_change(&self.state, &a)
+            !can_change(&self.state, &self.current_agent())
         };
         let mut row = div()
             .flex()
@@ -645,11 +1048,7 @@ impl Desktop {
                 "选择模型",
                 &self.toolbar_model,
                 190.,
-                crate::assets::provider_icon(
-                    staged_model
-                        .map(|s| s.provider.as_str())
-                        .unwrap_or_else(|| text(&a, "provider")),
-                ),
+                crate::assets::provider_icon(active_provider),
             ),
             (
                 "thinking",
@@ -667,29 +1066,14 @@ impl Desktop {
             ),
         ] {
             let choices = self.toolbar_options(field);
-            if field != "model"
-                && choices.iter().all(|c| c.id.is_empty())
-                && text(&a, actual_key(field)).is_empty()
-            {
+            if field != "model" && choices.iter().all(|c| c.id.is_empty()) {
                 continue;
             }
-            let title = if field == "model" {
-                if let Some(staged) = staged_model {
-                    staged.model.as_str()
-                } else {
-                    choices
-                        .iter()
-                        .find(|c| c.id == text(&a, actual_key(field)))
-                        .map(|c| c.label.as_str())
-                        .unwrap_or_else(|| text(&a, actual_key(field)))
-                }
-            } else {
-                choices
-                    .iter()
-                    .find(|c| c.id == text(&a, actual_key(field)))
-                    .map(|c| c.label.as_str())
-                    .unwrap_or_else(|| text(&a, actual_key(field)))
-            };
+            let title = choices
+                .iter()
+                .find(|c| c.id == text(&a, actual_key(field)))
+                .map(|c| c.label.as_str())
+                .unwrap_or_else(|| text(&a, actual_key(field)));
             let width = (title
                 .chars()
                 .map(|c| if c.is_ascii() { 7.0 } else { 14.0 })
@@ -697,17 +1081,7 @@ impl Desktop {
                 + 36.)
                 .clamp(76., max_width);
             if field == "model" {
-                row = row.child(
-                    self.model_picker(
-                        title,
-                        staged_model
-                            .map(|s| s.provider.as_str())
-                            .unwrap_or_else(|| text(&a, "provider")),
-                        width,
-                        disabled,
-                        _cx,
-                    ),
-                );
+                row = row.child(self.model_picker(title, active_provider, width, disabled, _cx));
                 continue;
             }
             row = row.child(
@@ -740,15 +1114,215 @@ impl Desktop {
                     ),
             );
         }
+        // Render provider-specific option controls (e.g. Codex Speed/Plan,
+        // Claude Fast/Ultracode, OpenCode/ACP Auto Accept) dynamically.
+        if let Some(controls) = a["controls"].as_array() {
+            let options_val = &a["options"];
+            for control in controls {
+                let key = text(control, "key").to_string();
+                if key.is_empty() {
+                    continue;
+                }
+                let label = text(control, "label").to_string();
+                let tooltip = if !text(control, "tooltip").is_empty() {
+                    text(control, "tooltip").to_string()
+                } else {
+                    label.clone()
+                };
+                let active = is_control_active(control, options_val);
+                let icon_name = text(control, "icon").to_string();
+                let icon =
+                    crate::assets::option_control_icon(&icon_name).text_color(rgb(if active {
+                        match key.as_str() {
+                            "fast_mode" | "service_tier" => 0xe6b450,
+                            "auto_accept" => GREEN,
+                            "ultracode" => 0xb392f0,
+                            "plan_mode" => 0x79b8ff,
+                            _ => GREEN,
+                        }
+                    } else {
+                        MUTED
+                    }));
+                match text(control, "type") {
+                    "toggle" => {
+                        let enabled = read_toggle_value(control, options_val);
+                        let toggle_tooltip =
+                            format!("{tooltip}: {}", if enabled { "已开启" } else { "已关闭" });
+                        let click_key = key.clone();
+                        row = row.child(
+                            Button::new(SharedString::from(format!("composer-opt-{key}")))
+                                .icon(icon)
+                                .ghost()
+                                .small()
+                                .size(px(30.))
+                                .rounded(px(7.))
+                                .accessibility_label(label)
+                                .tooltip(toggle_tooltip)
+                                .disabled(disabled)
+                                .on_click(_cx.listener(move |this, _, _, cx| {
+                                    this.apply_option_control(
+                                        click_key.clone(),
+                                        json!(!enabled),
+                                        cx,
+                                    );
+                                })),
+                        );
+                    }
+                    "select" => {
+                        let current = read_select_value(control, options_val);
+                        let choices: Vec<(String, String)> = control["choices"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|c| {
+                                let value = text(c, "value").to_string();
+                                let lbl = if !text(c, "label").is_empty() {
+                                    text(c, "label").to_string()
+                                } else {
+                                    value.clone()
+                                };
+                                (value, lbl)
+                            })
+                            .collect();
+                        if choices.is_empty() {
+                            continue;
+                        }
+                        let current_label = choices
+                            .iter()
+                            .find(|(v, _)| v == &current)
+                            .map(|(_, l)| l.clone())
+                            .unwrap_or_else(|| label.clone());
+                        let icon_only = text(control, "desktopTrigger") == "icon";
+                        let select_tooltip = if icon_only {
+                            format!("{label}: {current_label}")
+                        } else {
+                            tooltip
+                        };
+                        let view = _cx.entity().downgrade();
+                        let menu_key = key.clone();
+                        let menu_choices = choices.clone();
+                        let menu_current = current.clone();
+                        let mut trigger =
+                            Button::new(SharedString::from(format!("composer-opt-{key}")))
+                                .icon(icon)
+                                .ghost()
+                                .small()
+                                .rounded(px(7.))
+                                .accessibility_label(label)
+                                .tooltip(select_tooltip)
+                                .disabled(disabled);
+                        trigger = if icon_only {
+                            trigger.size(px(30.))
+                        } else {
+                            trigger.label(current_label).dropdown_caret(true)
+                        };
+                        row = row.child(trigger.dropdown_menu_with_anchor(
+                            Anchor::BottomLeft,
+                            move |menu, _, _| {
+                                let mut m = menu;
+                                for (value, lbl) in &menu_choices {
+                                    let click_view = view.clone();
+                                    let click_key = menu_key.clone();
+                                    let click_val = value.clone();
+                                    m = m.item(
+                                        PopupMenuItem::new(lbl.clone())
+                                            .checked(value == &menu_current)
+                                            .on_click(move |_, _, cx| {
+                                                let _ = click_view.update(cx, |this, cx| {
+                                                    this.apply_option_control(
+                                                        click_key.clone(),
+                                                        json!(click_val.clone()),
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                    );
+                                }
+                                m
+                            },
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }
         row.into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{can_change, options};
+    use super::{
+        apply_provider_switch_to_draft, can_change, default_for_provider, options,
+        reconcile_thinking_for_model,
+    };
     use paseo_native_client::Snapshot;
     use paseo_native_protocol::{Value, json};
+    #[test]
+    fn switching_provider_in_draft_resets_modes_thinking_and_options() {
+        let mut setup = json!({
+            "provider": "codex",
+            "model": "gpt-5",
+            "currentModeId": "full-access",
+            "availableModes": [{"id": "full-access", "label": "Full Access"}],
+            "thinkingOptionId": "xhigh",
+            "options": {"service_tier": "fast"},
+            "controls": [{"type": "select", "key": "service_tier"}]
+        });
+        let claude = json!({
+            "provider": "claude",
+            "defaultModeId": "default",
+            "modes": [{"id": "default", "label": "Default"}, {"id": "plan", "label": "Plan"}],
+            "models": [
+                {"id": "claude-opus-4", "isDefault": true, "thinkingOptions": [{"id": "high", "label": "High"}], "defaultThinkingOptionId": "high"},
+                {"id": "claude-haiku", "thinkingOptions": []}
+            ]
+        });
+        apply_provider_switch_to_draft(&mut setup, "claude", "", &claude);
+        assert_eq!(setup["provider"], "claude");
+        assert_eq!(setup["model"], "claude-opus-4");
+        assert_eq!(setup["currentModeId"], "default");
+        assert_eq!(setup["thinkingOptionId"], "high");
+        assert_eq!(setup["options"], json!({}));
+        assert_eq!(setup["controls"], json!([]));
+        assert_eq!(options(&setup, &claude, "mode").len(), 2);
+        assert_eq!(options(&setup, &claude, "mode")[0].id, "default");
+        // Model without thinking options drops the thinking choices.
+        assert_eq!(
+            reconcile_thinking_for_model(&claude, "claude-haiku", "high"),
+            ""
+        );
+        setup["model"] = json!("claude-haiku");
+        setup["thinkingOptionId"] = json!("");
+        assert!(
+            options(&setup, &claude, "thinking")
+                .iter()
+                .all(|c| c.id.is_empty())
+        );
+        // Provider without modes clears availableModes so no stale modes remain.
+        let pi = json!({"provider": "pi", "models": [{"id": "pi-1", "isDefault": true}]});
+        let (model, mode, thinking) = default_for_provider(&pi, "");
+        assert_eq!(
+            (model.as_str(), mode.as_str(), thinking.as_str()),
+            ("pi-1", "", "")
+        );
+        apply_provider_switch_to_draft(&mut setup, "pi", "", &pi);
+        assert!(options(&setup, &pi, "mode").is_empty());
+    }
+    #[test]
+    fn empty_available_modes_falls_back_to_provider_modes_and_aliases_match_thinking() {
+        let agent = json!({"provider": "claude", "model": "opus-alias", "availableModes": []});
+        let provider = json!({
+            "models": [{
+                "id": "claude-opus-4",
+                "aliases": ["opus-alias"],
+                "thinkingOptions": [{"id": "high", "label": "高"}]
+            }],
+            "modes": [{"id": "plan", "label": "计划"}]
+        });
+        assert_eq!(options(&agent, &provider, "mode")[0].id, "plan");
+        assert_eq!(options(&agent, &provider, "thinking")[1].id, "high");
+    }
     #[test]
     fn toolbar_options_preserve_ids_defaults_and_unavailable_models() {
         let agent = json!({"id":"a","provider":"codex","model":"wire","currentModeId":"plan","availableModes":[{"id":"plan","label":"计划"}]});

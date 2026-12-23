@@ -116,6 +116,7 @@ pub(super) fn sidebar_rows(
     projects_open: &HashSet<String>,
     pinned_collapsed: bool,
     pinned_order: &[String],
+    project_order: &[String],
 ) -> Vec<Row> {
     let mut result = Vec::new();
     let mut pinned = state
@@ -190,6 +191,7 @@ pub(super) fn sidebar_rows(
         projects_open,
         &HashSet::new(),
         &filter,
+        project_order,
     );
     for row in &mut rest {
         if row.kind == Kind::Workspace {
@@ -258,6 +260,7 @@ pub(super) fn rows(
         projects_open,
         workspaces_open,
         &RowFilter::default(),
+        &[],
     )
 }
 #[derive(Default)]
@@ -266,6 +269,7 @@ struct RowFilter {
     archived_only: bool,
     flat: bool,
 }
+#[allow(clippy::too_many_arguments)]
 fn filtered_rows(
     state: &Snapshot,
     query: &str,
@@ -274,6 +278,7 @@ fn filtered_rows(
     projects_open: &HashSet<String>,
     workspaces_open: &HashSet<String>,
     filter: &RowFilter,
+    project_order: &[String],
 ) -> Vec<Row> {
     let query = query.trim().to_lowercase();
     let mut projects = HashMap::new();
@@ -343,6 +348,17 @@ fn filtered_rows(
             .cmp(&b.title.to_lowercase())
             .then(a.id.cmp(b.id))
     });
+    let default_ids = projects
+        .iter()
+        .map(|p| p.id.to_string())
+        .collect::<Vec<_>>();
+    let order = super::pinned_order::apply(default_ids, project_order);
+    let ranks: HashMap<_, _> = order
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id.as_str(), i))
+        .collect();
+    projects.sort_by_key(|p| ranks.get(p.id).copied().unwrap_or(usize::MAX));
     let mut result = Vec::new();
     for mut p in projects {
         if p.workspaces.is_empty()
@@ -465,7 +481,15 @@ mod tests {
             agents: vec![json!({"id":"a","title":"needle","workspaceId":"pin"})],
             ..Default::default()
         };
-        let all = sidebar_rows(&state, "", false, &HashSet::from(["p".into()]), false, &[]);
+        let all = sidebar_rows(
+            &state,
+            "",
+            false,
+            &HashSet::from(["p".into()]),
+            false,
+            &[],
+            &[],
+        );
         assert_eq!(all.iter().filter(|r| r.id == "pin").count(), 1);
         assert_eq!(
             all.iter().find(|r| r.id == "pin").unwrap().status,
@@ -475,7 +499,7 @@ mod tests {
             all.iter().position(|r| r.id == "pin").unwrap()
                 < all.iter().position(|r| r.id == "regular").unwrap()
         );
-        let searched = sidebar_rows(&state, "needle", false, &HashSet::new(), false, &[]);
+        let searched = sidebar_rows(&state, "needle", false, &HashSet::new(), false, &[], &[]);
         assert!(
             searched
                 .iter()
@@ -483,7 +507,15 @@ mod tests {
         );
         assert!(!searched.iter().any(|r| r.kind == Kind::Agent));
         assert!(!searched.iter().any(|r| r.id == "regular"));
-        let collapsed = sidebar_rows(&state, "", false, &HashSet::from(["p".into()]), true, &[]);
+        let collapsed = sidebar_rows(
+            &state,
+            "",
+            false,
+            &HashSet::from(["p".into()]),
+            true,
+            &[],
+            &[],
+        );
         assert!(
             collapsed
                 .iter()
@@ -491,7 +523,15 @@ mod tests {
         );
         assert!(!collapsed.iter().any(|r| r.pinned || r.id == "a"));
         assert!(collapsed.iter().any(|r| r.id == "regular"));
-        let expanded = sidebar_rows(&state, "", false, &HashSet::from(["p".into()]), false, &[]);
+        let expanded = sidebar_rows(
+            &state,
+            "",
+            false,
+            &HashSet::from(["p".into()]),
+            false,
+            &[],
+            &[],
+        );
         assert!(
             expanded
                 .iter()
@@ -499,6 +539,31 @@ mod tests {
                 .all(|r| !r.open)
         );
         assert!(state.agents.iter().any(|a| a["id"] == "a"));
+    }
+    #[test]
+    fn stored_project_order_is_applied_before_rendering() {
+        let state = Snapshot {
+            projects: vec![
+                json!({"projectId":"a","projectDisplayName":"Alpha"}),
+                json!({"projectId":"b","projectDisplayName":"Beta"}),
+            ],
+            ..Default::default()
+        };
+        let rows = sidebar_rows(
+            &state,
+            "",
+            false,
+            &HashSet::new(),
+            false,
+            &[],
+            &["b".into(), "a".into()],
+        );
+        let projects = rows
+            .into_iter()
+            .filter(|r| r.kind == Kind::Project)
+            .map(|r| r.id)
+            .collect::<Vec<_>>();
+        assert_eq!(projects, vec!["b", "a"]);
     }
     #[test]
     fn read_errors_are_idle_and_permission_outranks_running() {

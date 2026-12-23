@@ -116,6 +116,7 @@ pub(super) fn fold_turns(
 pub(super) fn fold_shell_calls(
     entries: &[Arc<TimelineEntry>],
     expanded: &HashSet<String>,
+    active: bool,
 ) -> FoldedTurns {
     let mut result = FoldedTurns::default();
     let mut index = 0;
@@ -140,7 +141,12 @@ pub(super) fn fold_shell_calls(
         let key = entries[start].key();
         result.summaries.insert(start, (key.clone(), count, count));
         if !expanded.contains(&key) {
-            result.hidden.extend((start + 1)..index);
+            let last_visible = if active {
+                index.saturating_sub(1)
+            } else {
+                index
+            };
+            result.hidden.extend((start + 1)..last_visible);
         }
     }
     result
@@ -154,7 +160,7 @@ pub(super) fn fold_for_display(
 ) -> FoldedTurns {
     match display {
         ChatDisplay::CollapseTurns => fold_turns(entries, active, expanded),
-        ChatDisplay::CollapseToolCalls => fold_shell_calls(entries, expanded),
+        ChatDisplay::CollapseToolCalls => fold_shell_calls(entries, expanded, active),
         ChatDisplay::Full => FoldedTurns::default(),
     }
 }
@@ -288,7 +294,7 @@ impl Desktop {
         if !self.settings.chat.outline {
             return div().into_any_element();
         }
-        let mut prompts: Vec<(u64, String)> = if self.state.outline["agentId"]
+        let prompts: Vec<(u64, String)> = if self.state.outline["agentId"]
             == self.state.active_agent
             && self.state.outline["epoch"] == self.state.timeline.epoch
         {
@@ -321,40 +327,101 @@ impl Desktop {
             .map(|e| e.seq_start)
             .unwrap_or(u64::MAX);
         let active = prompts.iter().rposition(|(s, _)| *s <= seq);
+        const RAIL_WIDTH: f32 = 18.;
+        const SLOT_HEIGHT: f32 = 14.;
+        const MAX_RAIL_HEIGHT: f32 = 420.;
+        let hovered = self.outline_hovered.filter(|&i| i < prompts.len());
         let mut rail = div()
             .id("chat-outline")
-            .w(px(28.))
-            .max_h(px(420.))
+            .w(px(RAIL_WIDTH))
+            .max_h(px(MAX_RAIL_HEIGHT))
             .overflow_y_scroll()
+            .track_scroll(&self.outline_scroll)
             .flex()
             .flex_col()
-            .gap_1();
-        for (i, (seq, preview)) in prompts.drain(..).enumerate() {
-            let label = format!("跳转提示词 {}", i + 1);
+            .gap_0();
+        for (i, (seq, _)) in prompts.iter().enumerate() {
+            let seq = *seq;
+            let is_active = active == Some(i);
+            let is_hovered = hovered == Some(i);
+            let dot_width = if is_hovered {
+                12.
+            } else if is_active {
+                10.
+            } else {
+                6.
+            };
             rail = rail.child(
-                Button::new(("outline-prompt", i))
-                    .ghost()
-                    .size(px(24.))
-                    .accessibility_label(label)
-                    .tooltip(preview)
-                    .child(
-                        div()
-                            .w(px(if active == Some(i) { 14. } else { 8. }))
-                            .h(px(2.))
-                            .bg(rgb(if active == Some(i) { TEXT } else { MUTED })),
-                    )
+                div()
+                    .id(("outline-prompt", i))
+                    .w(px(RAIL_WIDTH))
+                    .h(px(SLOT_HEIGHT))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_start()
+                    .pl_1()
+                    .cursor_pointer()
+                    .on_hover(cx.listener(move |this, is_hovered: &bool, _, cx| {
+                        if *is_hovered {
+                            if this.outline_hovered != Some(i) {
+                                this.outline_hovered = Some(i);
+                                cx.notify();
+                            }
+                        } else if this.outline_hovered == Some(i) {
+                            this.outline_hovered = None;
+                            cx.notify();
+                        }
+                    }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.outline_jump = Some((this.state.active_agent.clone(), seq));
                         this.outline_tick(window, cx);
                         cx.notify();
-                    })),
+                    }))
+                    .child(
+                        div()
+                            .w(px(dot_width))
+                            .h(px(if is_hovered { 3.5 } else { 3. }))
+                            .rounded_full()
+                            .bg(rgb(if is_active || is_hovered { TEXT } else { MUTED })),
+                    ),
             );
         }
+        // Render the preview card outside the scrollable rail so overflow clipping
+        // cannot hide it, and omit interactive handlers so clicks pass through.
+        let preview_card = hovered.and_then(|i| {
+            let (_, preview) = prompts.get(i)?;
+            let preview = preview.trim().to_string();
+            let scroll_y = self.outline_scroll.offset().y.as_f32();
+            let rail_height = (prompts.len() as f32 * SLOT_HEIGHT).min(MAX_RAIL_HEIGHT);
+            let max_top = (rail_height - 32.).max(0.);
+            let top = (i as f32 * SLOT_HEIGHT + scroll_y - 8.).clamp(0., max_top);
+            Some(
+                div()
+                    .absolute()
+                    .left(px(RAIL_WIDTH + 6.))
+                    .top(px(top))
+                    .w(px(300.))
+                    .max_h(px(88.))
+                    .overflow_hidden()
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .bg(self.surface(SURFACE, 0.98))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .shadow_md()
+                    .text_sm()
+                    .text_color(rgb(TEXT))
+                    .child(preview),
+            )
+        });
         div()
             .absolute()
             .left(px(6.))
             .top(px(54.))
             .child(rail)
+            .when_some(preview_card, |container, card| container.child(card))
             .into_any_element()
     }
     pub(super) fn turn_summary(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -482,7 +549,7 @@ mod tests {
             })
         })
         .collect::<Vec<_>>();
-        let folded = fold_shell_calls(&entries, &HashSet::new());
+        let folded = fold_shell_calls(&entries, &HashSet::new(), false);
         assert_eq!(folded.hidden, HashSet::from([2, 5]));
         assert!(folded.summaries.contains_key(&1));
         assert!(folded.summaries.contains_key(&4));

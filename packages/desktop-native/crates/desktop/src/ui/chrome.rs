@@ -139,7 +139,7 @@ impl Desktop {
         state.timeline = Arc::new(timeline);
         self.receive(state, window, cx);
         self.settings_page = false;
-        self.list.scroll_to_end();
+        self.follow_latest();
         cx.notify();
     }
     pub(super) fn surface(&self, color: u32, alpha: f32) -> Hsla {
@@ -1240,7 +1240,8 @@ impl Desktop {
                     .when(
                         self.active_draft().is_none()
                             && !self.state.active_agent.is_empty()
-                            && self.list.is_scrolled_to_end() == Some(false),
+                            && self.list.max_offset_for_scrollbar().y > px(0.)
+                            && !self.list.is_following_tail(),
                         |row| {
                             row.child(
                                 div()
@@ -1251,18 +1252,41 @@ impl Desktop {
                                     .flex()
                                     .justify_center()
                                     .child(
-                                        Button::new("jump-to-latest")
-                                            .icon(IconName::ArrowDown)
-                                            .ghost()
+                                        // Use a styled interactive div directly: Button::ghost()
+                                        // replaces caller hover styles with a translucent dark fill.
+                                        div()
+                                            .id("jump-to-latest")
                                             .size(px(40.))
                                             .rounded_full()
-                                            .bg(self.surface(SURFACE, 0.96))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .bg(rgb(SURFACE).alpha(0.22))
                                             .border_1()
-                                            .border_color(rgb(BORDER))
-                                            .accessibility_label("回到最新消息")
-                                            .tooltip("回到最新消息")
+                                            .border_color(rgb(BORDER).alpha(0.4))
+                                            .text_color(rgb(TEXT).alpha(0.7))
+                                            .hover(|button| {
+                                                button
+                                                    .bg(rgb(SURFACE))
+                                                    .border_color(rgb(BORDER))
+                                                    .text_color(rgb(TEXT))
+                                            })
+                                            .active(|button| {
+                                                button
+                                                    .bg(rgb(HOVER))
+                                                    .border_color(rgb(BORDER))
+                                                    .text_color(rgb(TEXT))
+                                            })
+                                            .tooltip(|window, cx| {
+                                                gpui_kit::component::tooltip::Tooltip::new(
+                                                    "回到最新消息",
+                                                )
+                                                .build(window, cx)
+                                            })
+                                            .child(Icon::new(IconName::ArrowDown).size(px(16.)))
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                this.list.scroll_to_end();
+                                                this.follow_latest();
                                                 cx.notify();
                                             })),
                                     ),

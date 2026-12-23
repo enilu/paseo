@@ -13,6 +13,8 @@ pub(super) struct ViewState {
     models: VecDeque<(String, Vec<Value>, Instant)>,
     pending_models: HashSet<String>,
     model_context: String,
+    controls_key: String,
+    controls_sequence: u64,
     outline_sequence: u64,
     pub generation: u64,
 }
@@ -93,6 +95,11 @@ pub(super) enum ViewEvent {
         cwd: String,
         result: Result<Value>,
     },
+    ProviderControls {
+        request_key: String,
+        sequence: u64,
+        result: Result<Value>,
+    },
 }
 pub(super) fn release(rpc: Rpc, id: String, tasks: &mut JoinSet<()>) {
     tasks.spawn(async move {
@@ -102,6 +109,39 @@ pub(super) fn release(rpc: Rpc, id: String, tasks: &mut JoinSet<()>) {
     });
 }
 impl Session {
+    pub(super) fn load_provider_controls(
+        &mut self,
+        request_key: String,
+        draft_config: Value,
+        events: &mpsc::Sender<ViewEvent>,
+        tasks: &mut JoinSet<()>,
+    ) {
+        self.views.controls_sequence += 1;
+        let sequence = self.views.controls_sequence;
+        self.views.controls_key = request_key.clone();
+        if self.state.provider_controls_key != request_key {
+            self.state.provider_controls_key = request_key.clone();
+            self.state.provider_controls.clear();
+            self.state.provider_controls_options = Value::Null;
+        }
+        let rpc = self.rpc.clone();
+        let events = events.clone();
+        tasks.spawn(async move {
+            let result = rpc
+                .request(json!({
+                    "type": "provider.controls.list.request",
+                    "draftConfig": draft_config,
+                }))
+                .await;
+            let _ = events
+                .send(ViewEvent::ProviderControls {
+                    request_key,
+                    sequence,
+                    result,
+                })
+                .await;
+        });
+    }
     pub(super) fn load_view_outline(
         &mut self,
         events: &mpsc::Sender<ViewEvent>,
@@ -234,8 +274,13 @@ impl Session {
         self.state.view_loading = true;
         self.dirty = false;
         self.reset_next = false;
+        let previous_model_context = self.views.model_context.clone();
         self.views.model_context = self.model_cwd();
-        self.state.providers_loading = true;
+        let model_context_changed = previous_model_context != self.views.model_context;
+        let had_models = !self.state.providers.is_empty();
+        // Keep the loaded catalog when this session shares the previous working
+        // directory. A cache miss still refreshes below without flashing the picker.
+        self.state.providers_loading = model_context_changed || !had_models;
         self.state.providers_error.clear();
         self.cached_view_models();
         let rpc = self.rpc.clone();
@@ -374,6 +419,30 @@ impl Session {
                             self.state.providers_loading = false;
                             self.state.providers_error = format!("模型选项加载失败：{error}");
                         }
+                    }
+                }
+            }
+            ViewEvent::ProviderControls {
+                request_key,
+                sequence,
+                result,
+            } => {
+                if sequence != self.views.controls_sequence
+                    || request_key != self.views.controls_key
+                {
+                    return;
+                }
+                match result {
+                    Ok(response) if text(&response["payload"], "error").is_empty() => {
+                        self.state.provider_controls_key = request_key;
+                        self.state.provider_controls = array(&response["payload"], "controls");
+                        self.state.provider_controls_options =
+                            response["payload"]["options"].clone();
+                    }
+                    _ => {
+                        self.state.provider_controls_key = request_key;
+                        self.state.provider_controls.clear();
+                        self.state.provider_controls_options = Value::Null;
                     }
                 }
             }

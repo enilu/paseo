@@ -104,7 +104,12 @@ impl Desktop {
             .unwrap_or_default();
         let modes = agent["availableModes"]
             .as_array()
-            .or_else(|| provider.and_then(|p| p["modes"].as_array()))
+            .filter(|ms| !ms.is_empty())
+            .or_else(|| {
+                provider
+                    .and_then(|p| p["modes"].as_array())
+                    .filter(|ms| !ms.is_empty())
+            })
             .map(|ms| ms.iter().map(|m| Choice::from(m, "id")).collect())
             .unwrap_or_default();
         set_picker(

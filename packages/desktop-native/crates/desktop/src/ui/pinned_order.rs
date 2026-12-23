@@ -21,6 +21,27 @@ impl Render for PinnedDrag {
             .child(self.title.clone())
     }
 }
+#[derive(Clone)]
+pub(super) struct ProjectDrag {
+    pub id: String,
+    pub endpoint: String,
+    pub title: String,
+}
+impl Render for ProjectDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_3()
+            .py_2()
+            .w(px(280.))
+            .rounded_md()
+            .bg(rgb(SURFACE))
+            .border_1()
+            .border_color(rgb(BORDER))
+            .text_size(px(14.))
+            .text_color(rgb(TEXT))
+            .child(self.title.clone())
+    }
+}
 /// Substitute only remembered slots, so newly pinned items retain their recency position.
 pub(super) fn apply(default: Vec<String>, stored: &[String]) -> Vec<String> {
     let live: HashSet<_> = default.iter().collect();
@@ -76,6 +97,7 @@ impl Desktop {
             &self.projects_open,
             self.settings.host().pinned_collapsed,
             &self.settings.host().pinned_order,
+            &self.settings.host().project_order,
         )
     }
     pub(super) fn update_pinned_drag(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
@@ -175,6 +197,114 @@ impl Desktop {
             {
                 self.settings.host_mut().pinned_order = previous;
                 self.local_error = format!("置顶顺序保存失败：{e}");
+            }
+            self.sidebar_menu_generation += 1;
+            self.sidebar_menu_open = None;
+        }
+        cx.notify();
+    }
+    pub(super) fn update_project_drag(
+        &mut self,
+        position: Point<Pixels>,
+        cx: &mut Context<Desktop>,
+    ) {
+        let target = self.project_drag_bounds.and_then(|bounds| {
+            if !bounds.contains(&position) {
+                return None;
+            }
+            let offset = self.sidebar_scroll.0.borrow().base_handle.offset().y;
+            let y = f32::from(position.y - bounds.top() - offset);
+            if y < 0. {
+                return None;
+            }
+            self.visible_sidebar(cx)
+                .get((y / 36.).floor() as usize)
+                .filter(|r| r.kind == navigation::Kind::Project && r.id != "unassigned")
+                .map(|r| (r.id.clone(), y % 36. < 18.))
+        });
+        if self.project_drop_target != target {
+            self.project_drop_target = target;
+            cx.notify();
+        }
+    }
+    pub(super) fn begin_project_drag(&mut self, window: &mut Window, cx: &mut Context<Desktop>) {
+        self.project_drop_target = None;
+        let endpoint = self.settings.endpoint.clone();
+        self.project_scroll_task = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(70))
+                    .await;
+                let keep = this
+                    .update_in(cx, |this, window, cx| {
+                        if !cx.has_active_drag() || this.settings.endpoint != endpoint {
+                            this.project_drop_target = None;
+                            this.project_drag_bounds = None;
+                            cx.notify();
+                            return false;
+                        }
+                        if let Some(bounds) = this.project_drag_bounds {
+                            let p = window.mouse_position();
+                            if bounds.contains(&p) {
+                                let step = if p.y < bounds.top() + px(28.) {
+                                    18.
+                                } else if p.y > bounds.bottom() - px(28.) {
+                                    -18.
+                                } else {
+                                    0.
+                                };
+                                if step != 0. {
+                                    let handle = this.sidebar_scroll.0.borrow().base_handle.clone();
+                                    let offset = handle.offset();
+                                    handle.set_offset(point(offset.x, offset.y + px(step)));
+                                    cx.notify();
+                                }
+                            }
+                            this.update_project_drag(p, cx);
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        }));
+    }
+    pub(super) fn drop_project(
+        &mut self,
+        drag: &ProjectDrag,
+        target: &str,
+        cx: &mut Context<Desktop>,
+    ) {
+        let before = self
+            .project_drop_target
+            .take()
+            .filter(|(id, _)| id == target)
+            .map(|(_, b)| b);
+        self.project_drag_bounds = None;
+        if drag.endpoint != self.settings.endpoint || self.sidebar_rename.is_some() {
+            cx.notify();
+            return;
+        }
+        let Some(before) = before else {
+            cx.notify();
+            return;
+        };
+        let current = self
+            .visible_sidebar(cx)
+            .into_iter()
+            .filter(|r| r.kind == navigation::Kind::Project && r.id != "unassigned")
+            .map(|r| r.id)
+            .collect::<Vec<_>>();
+        if let Some(order) = moved(&current, &current, &drag.id, target, before) {
+            let previous = std::mem::replace(&mut self.settings.host_mut().project_order, order);
+            if !self.temporary_connection
+                && !self.stress
+                && let Err(e) = self.settings.save()
+            {
+                self.settings.host_mut().project_order = previous;
+                self.local_error = format!("项目顺序保存失败：{e}");
             }
             self.sidebar_menu_generation += 1;
             self.sidebar_menu_open = None;

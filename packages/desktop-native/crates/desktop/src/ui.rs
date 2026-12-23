@@ -60,6 +60,9 @@ pub(super) struct QueuedComposerMessage {
 pub(super) struct StagedProviderSwitch {
     pub provider: String,
     pub model: String,
+    pub mode: String,
+    pub thinking: String,
+    pub options: serde_json::Map<String, Value>,
 }
 #[derive(Clone)]
 pub(super) struct HoverSummaryCard {
@@ -107,6 +110,8 @@ pub struct Desktop {
     outline_requested: Option<(String, String, u64)>,
     outline_jump: Option<(String, u64)>,
     outline_viewport_start: usize,
+    outline_hovered: Option<usize>,
+    outline_scroll: ScrollHandle,
     reply_timings: HashMap<String, transcript::Timing>,
     search: Entity<InputState>,
     rename: Entity<InputState>,
@@ -136,6 +141,9 @@ pub struct Desktop {
     pinned_drop_target: Option<(String, bool)>,
     pinned_drag_bounds: Option<Bounds<Pixels>>,
     pinned_scroll_task: Option<Task<()>>,
+    project_drop_target: Option<(String, bool)>,
+    project_drag_bounds: Option<Bounds<Pixels>>,
+    project_scroll_task: Option<Task<()>>,
     sidebar_archive_target: Option<Value>,
     sidebar_archive_pending: bool,
     active_dialog: Option<(DialogId, DialogKind)>,
@@ -162,6 +170,7 @@ pub struct Desktop {
     uploads_pending: HashSet<String>,
     queued_messages: HashMap<String, Vec<QueuedComposerMessage>>,
     staged_provider_switch: Option<StagedProviderSwitch>,
+    provider_controls_requested: Option<String>,
     model_picker_open: bool,
     model_picker_provider: String,
     image_preview: Option<PathBuf>,
@@ -625,6 +634,9 @@ impl Desktop {
             pinned_drop_target: None,
             pinned_drag_bounds: None,
             pinned_scroll_task: None,
+            project_drop_target: None,
+            project_drag_bounds: None,
+            project_scroll_task: None,
             sidebar_archive_target: None,
             sidebar_archive_pending: false,
             project_path,
@@ -668,6 +680,8 @@ impl Desktop {
             outline_requested: None,
             outline_jump: None,
             outline_viewport_start: usize::MAX,
+            outline_hovered: None,
+            outline_scroll: ScrollHandle::default(),
             reply_timings: HashMap::new(),
             search,
             rename,
@@ -703,6 +717,7 @@ impl Desktop {
             uploads_pending: HashSet::new(),
             queued_messages: HashMap::new(),
             staged_provider_switch: None,
+            provider_controls_requested: None,
             model_picker_open: false,
             model_picker_provider: String::new(),
             image_preview: None,
@@ -764,15 +779,6 @@ impl Desktop {
                         }
                     });
                 }
-                let activated = crate::notify::take_activated_agents();
-                if activated.is_empty() {
-                    continue;
-                }
-                let _ = this.update_in(cx, |this, window, cx| {
-                    for agent_id in activated {
-                        this.open_notification_agent(&agent_id, window, cx);
-                    }
-                });
             }
         }));
         this
@@ -1051,12 +1057,16 @@ impl Desktop {
         let cancel_share = matches!(command, Command::CancelShare);
         let background_read = matches!(
             command,
-            Command::Outline | Command::Providers(_) | Command::ClientHeartbeat { .. }
+            Command::Outline
+                | Command::Providers(_)
+                | Command::ProviderControls { .. }
+                | Command::ClientHeartbeat { .. }
         );
         if let Command::Open(id) = command {
             if !self.state.ready || (self.state.busy && !self.state.view_loading) {
                 return;
             }
+            self.remember_history_view();
             if let Some(worker) = &self.worker {
                 worker.views.send_replace(Some(id));
                 self.state.busy = true;
@@ -1104,6 +1114,9 @@ impl Desktop {
         self.pinned_drop_target = None;
         self.pinned_drag_bounds = None;
         self.pinned_scroll_task = None;
+        self.project_drop_target = None;
+        self.project_drag_bounds = None;
+        self.project_scroll_task = None;
         self.sidebar_scroll = UniformListScrollHandle::default();
         self.sidebar_archive_target = None;
         self.sidebar_archive_pending = false;
@@ -1112,6 +1125,9 @@ impl Desktop {
         self.history_views.clear();
         self.outline_requested = None;
         self.outline_jump = None;
+        self.outline_hovered = None;
+        self.outline_scroll = ScrollHandle::default();
+        self.provider_controls_requested = None;
         let mut settings = Settings {
             endpoint: endpoint.trim().into(),
             ..self.settings.clone()
@@ -1197,6 +1213,18 @@ impl Desktop {
     }
     fn receive(&mut self, state: Snapshot, window: &mut Window, cx: &mut Context<Self>) {
         self.receive_sidebar_actions(&state, window, cx);
+        let was_active = self.state.busy
+            || !self.state.permissions.is_empty()
+            || matches!(
+                text(&self.current_agent(), "status"),
+                "running" | "initializing"
+            );
+        let is_active = state.busy
+            || !state.permissions.is_empty()
+            || state.agents.iter().any(|agent| {
+                text(agent, "id") == state.active_agent
+                    && matches!(text(agent, "status"), "running" | "initializing")
+            });
         if self.adding_project
             && !state.busy
             && (!state.connected
@@ -1262,6 +1290,8 @@ impl Desktop {
         if (switched || replaced) && !keep_draft {
             self.close_surface(window, cx);
             self.allow_collaboration = false;
+            self.outline_hovered = None;
+            self.outline_scroll = ScrollHandle::default();
             if !editor_was_draft && !self.draft_restore_pending {
                 self.stash_draft(cx);
             }
@@ -1295,7 +1325,8 @@ impl Desktop {
                 }
                 suffix += 1;
             }
-            // Inserting older pages preserves the existing rows and their scroll anchor.
+            // Splice keeps the anchor while the user is reading history. Tail
+            // follow stays on when they are already at the latest message.
             self.list
                 .splice(prefix..old.len() - suffix, new.len() - prefix - suffix);
         }
@@ -1335,6 +1366,8 @@ impl Desktop {
                 "thinkingOptionId",
                 "title",
                 "availableModes",
+                "controls",
+                "options",
             ]
             .iter()
             .any(|key| old.map(|a| &a[*key]) != new.map(|a| &a[*key]))
@@ -1387,13 +1420,18 @@ impl Desktop {
         }
         if switched {
             self.staged_provider_switch = None;
+            self.provider_controls_requested = None;
         }
         self.state = state;
+        if was_active && !is_active {
+            self.send_next_queued(cx);
+        }
         if let Some(staged) = &self.staged_provider_switch {
             let current_agent = self.current_agent();
             let provider = text(&current_agent, "provider");
             if provider == staged.provider {
                 self.staged_provider_switch = None;
+                self.provider_controls_requested = None;
             }
         }
         if switched || timing_changed {
@@ -1470,6 +1508,7 @@ impl Desktop {
         if switched || config_changed {
             self.update_current_controls(window, cx);
         }
+        self.ensure_provider_controls(cx);
         if workspace_changed {
             let items = self
                 .state
@@ -1619,11 +1658,16 @@ impl Desktop {
             return;
         }
         if let Some(staged) = self.staged_provider_switch.clone() {
+            let provider_options =
+                (!staged.options.is_empty()).then_some(Value::Object(staged.options));
             self.dispatch(
                 Command::ProviderSwitch {
                     agent_id: self.state.active_agent.clone(),
                     provider: staged.provider,
                     model: (!staged.model.is_empty()).then_some(staged.model),
+                    mode: (!staged.mode.is_empty()).then_some(staged.mode),
+                    thinking: (!staged.thinking.is_empty()).then_some(staged.thinking),
+                    provider_options,
                     images: self.current_images(),
                     attachments,
                     text: body,
@@ -2163,41 +2207,9 @@ impl Desktop {
             .map(|d| d.as_millis() as i64)
             .unwrap_or(0);
         self.attention_notified.insert(event_key, now_ms);
-        if let Err(error) =
-            crate::notify::send_toast(&attention.title, &attention.body, &attention.agent_id)
-        {
+        if let Err(error) = crate::notify::send_toast(&attention.title, &attention.body) {
             tracing::warn!(%error, agent_id = %attention.agent_id, "无法显示会话通知");
         }
-    }
-    fn open_notification_agent(
-        &mut self,
-        agent_id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // The daemon event carries the canonical agent id. It can arrive
-        // before the next directory refresh, so do not discard it merely
-        // because the local snapshot has not listed the agent yet.
-        let target = if agent_id.trim().is_empty() {
-            self.open_tabs.first().cloned()
-        } else {
-            Some(agent_id.to_string())
-        };
-        if let Some(target) = target {
-            // A notification is an explicit navigation request. Do not send
-            // it through the normal command guard, which rejects tab changes
-            // while another agent is busy.
-            if self.state.ready
-                && let Some(worker) = &self.worker
-            {
-                worker.views.send_replace(Some(target));
-                self.state.busy = true;
-                self.state.view_loading = true;
-                self.local_error.clear();
-            }
-        }
-        window.activate_window();
-        cx.notify();
     }
     fn load_stress(&mut self, cx: &mut Context<Self>) {
         let mut timeline = paseo_native_protocol::Timeline::default();
@@ -2210,7 +2222,7 @@ impl Desktop {
         self.state.timeline = Arc::new(timeline);
         self.state.active_agent = "offline-stress".into();
         self.list.reset(10000);
-        self.list.scroll_to_end();
+        self.follow_latest();
         self.settings_page = false;
         self.stress = true;
         cx.notify();

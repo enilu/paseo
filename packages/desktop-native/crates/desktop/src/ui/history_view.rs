@@ -1,4 +1,5 @@
 use super::*;
+use gpui::FollowMode;
 use std::collections::VecDeque;
 
 pub(super) type HistoryViews = VecDeque<(String, SavedView)>;
@@ -21,8 +22,8 @@ pub(super) fn list_state(cx: &mut Context<Desktop>) -> ListState {
                 && this.outline_viewport_start != event.visible_range.start
             {
                 this.outline_viewport_start = event.visible_range.start;
-                cx.notify();
             }
+            cx.notify();
         });
     });
     list
@@ -94,8 +95,11 @@ impl Desktop {
             }
         } else {
             self.list = list_state(cx);
-            self.list.reset(state.timeline.entries.len());
-            self.list.scroll_to_end();
+            self.follow_latest();
         }
+    }
+    pub(super) fn follow_latest(&mut self) {
+        self.list.set_follow_mode(FollowMode::Tail);
+        self.list.scroll_to_end();
     }
 }

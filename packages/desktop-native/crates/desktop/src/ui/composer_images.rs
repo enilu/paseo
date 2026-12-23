@@ -637,6 +637,49 @@ impl Desktop {
         }
         cx.notify();
     }
+    pub(super) fn send_next_queued(&mut self, cx: &mut Context<Desktop>) {
+        let key = self.image_key();
+        let Some(items) = self.queued_messages.get_mut(&key) else {
+            return;
+        };
+        let Some(item) = items.first().cloned() else {
+            return;
+        };
+        items.remove(0);
+        if items.is_empty() {
+            self.queued_messages.remove(&key);
+        }
+        if self.pending_send.is_some()
+            || !self.state.ready
+            || self.state.busy
+            || self.state.active_agent.is_empty()
+        {
+            self.queued_messages.entry(key).or_default().insert(0, item);
+            return;
+        }
+        let id = item.id.clone();
+        let agent = self.state.active_agent.clone();
+        let restore = item.clone();
+        self.pending_send = Some((id.clone(), agent, item.text.clone()));
+        self.dispatch(
+            Command::Send {
+                images: item.images,
+                attachments: item.attachments,
+                text: item.text,
+                message_id: id,
+                behavior: paseo_native_client::controller::SendBehavior::Queue,
+            },
+            cx,
+        );
+        if !self.state.busy {
+            self.pending_send = None;
+            self.queued_messages
+                .entry(key)
+                .or_default()
+                .insert(0, restore);
+        }
+        cx.notify();
+    }
     fn import_images(&mut self, sources: Vec<Source>, window: &mut Window, cx: &mut Context<Self>) {
         if self.image_processing.is_some()
             || self.pending_send.is_some()

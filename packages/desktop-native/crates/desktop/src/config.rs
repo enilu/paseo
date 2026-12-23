@@ -13,6 +13,7 @@ pub struct HostSettings {
     pub workspace_agents: HashMap<String, String>,
     pub pinned_collapsed: bool,
     pub pinned_order: Vec<String>,
+    pub project_order: Vec<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

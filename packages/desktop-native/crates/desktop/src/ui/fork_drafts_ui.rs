@@ -69,7 +69,9 @@ impl Desktop {
         self.provider.update(cx, |s, cx| {
             s.set_selected_value(&text(&d.setup, "provider").to_string(), window, cx)
         });
+        self.provider_controls_requested = None;
         self.sync_toolbar_controls(window, cx);
+        self.ensure_provider_controls(cx);
         self.persist_fork_drafts();
         window.focus(&self.composer.read(cx).focus_handle(cx), cx);
         cx.notify();
@@ -77,6 +79,7 @@ impl Desktop {
     pub(super) fn leave_fork_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stash_fork_editor(cx);
         self.active_fork_draft = None;
+        self.provider_controls_requested = None;
         self.persist_fork_drafts();
         self.restore_conversation_editor(window, cx);
     }
@@ -744,7 +747,9 @@ impl Desktop {
             d.setup["availableModes"] = modes;
             d.setup["options"] = json!({});
         }
+        self.provider_controls_requested = None;
         self.sync_toolbar_controls(window, cx);
+        self.ensure_provider_controls(cx);
         self.persist_fork_drafts();
         cx.notify();
     }

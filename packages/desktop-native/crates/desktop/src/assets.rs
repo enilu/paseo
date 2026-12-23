@@ -19,7 +19,11 @@ gpui_kit::assets::icon_assets!(
         Pin,
         PinOff,
         Check,
-        Circle
+        Circle,
+        Zap,
+        ListTodo,
+        Workflow,
+        Settings2
     ]
 );
 
@@ -58,6 +62,16 @@ pub fn provider_icon(provider: &str) -> Icon {
         "codex" => Icon::empty().path("providers/codex.svg"),
         "claude" => Icon::empty().path("providers/claude.svg"),
         _ => Icon::new(IconName::Bot),
+    }
+}
+pub fn option_control_icon(icon: &str) -> Icon {
+    match icon.to_ascii_lowercase().as_str() {
+        "zap" => Icon::new(gpui_kit::assets::IconName::Zap),
+        "list-todo" | "listtodo" => Icon::new(gpui_kit::assets::IconName::ListTodo),
+        "workflow" => Icon::new(gpui_kit::assets::IconName::Workflow),
+        "shield" | "shield-check" => Icon::new(gpui_kit::assets::IconName::ShieldCheck),
+        "brain" => Icon::new(gpui_kit::assets::IconName::Brain),
+        _ => Icon::new(gpui_kit::assets::IconName::Settings2),
     }
 }
 

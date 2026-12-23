@@ -95,10 +95,23 @@ pub enum Command {
         agent_id: String,
         provider: String,
         model: Option<String>,
+        mode: Option<String>,
+        thinking: Option<String>,
+        provider_options: Option<Value>,
         text: String,
         message_id: String,
         images: Vec<crate::images::ComposerImage>,
         attachments: Vec<crate::uploads::UploadedAttachment>,
+    },
+    ProviderControls {
+        request_key: String,
+        draft_config: Value,
+    },
+    ConfigureOption {
+        agent_id: String,
+        provider: String,
+        key: String,
+        value: Value,
     },
     UploadFile {
         file_name: String,
@@ -181,6 +194,9 @@ pub struct Snapshot {
     pub can_queue: bool,
     pub can_upload_image_attachments: bool,
     pub can_switch_provider: bool,
+    pub provider_controls_key: String,
+    pub provider_controls: Vec<Value>,
+    pub provider_controls_options: Value,
     pub outline: Value,
     pub usage: crate::usage::UsageSnapshot,
     pub uploaded_file: Option<(String, crate::uploads::UploadedAttachment)>,
@@ -311,6 +327,11 @@ pub fn start(runtime: &tokio::runtime::Handle, config: ConnectionConfig) -> Work
                                         if let Command::Providers(cwd)=command {
                                             session.explicit_view_models(cwd,&view_events,&mut view_tasks);
                                             updates_tx.send_replace(session.state.clone());continue;
+                                        }
+                                        if let Command::ProviderControls { request_key, draft_config } = command {
+                                            session.load_provider_controls(request_key, draft_config, &view_events, &mut view_tasks);
+                                            updates_tx.send_replace(session.state.clone());
+                                            continue;
                                         }
                                         if matches!(command,Command::CancelShare) {
                                             shares.shutdown().await;session.state.share_busy=false;
@@ -823,6 +844,9 @@ impl Session {
                 self.upsert_project(project.clone());
             }
             Command::Outline => bail!("Outline must run through the view scheduler"),
+            Command::ProviderControls { .. } => {
+                bail!("ProviderControls must run through the view scheduler")
+            }
             Command::PinWorkspace {
                 workspace_id,
                 pinned,
@@ -1104,6 +1128,9 @@ impl Session {
                 agent_id,
                 provider,
                 model,
+                mode,
+                thinking,
+                provider_options,
                 text: body,
                 message_id,
                 images,
@@ -1152,6 +1179,17 @@ impl Session {
                 });
                 if let Some(model) = model {
                     request["model"] = json!(model);
+                }
+                if let Some(mode) = mode {
+                    request["modeId"] = json!(mode);
+                }
+                if let Some(thinking) = thinking {
+                    request["thinkingOptionId"] = json!(thinking);
+                }
+                if let Some(options) =
+                    provider_options.filter(|v| v.as_object().is_some_and(|m| !m.is_empty()))
+                {
+                    request["providerOptions"] = options;
                 }
                 let response = self
                     .rpc
@@ -1207,6 +1245,31 @@ impl Session {
                 if response["payload"]["accepted"] != true {
                     bail!("会话设置未被接受");
                 }
+                self.sync("after").await?;
+            }
+            Command::ConfigureOption {
+                agent_id,
+                provider,
+                key,
+                value,
+            } => {
+                let mut request = json!({
+                    "type": "agent.config.apply.request",
+                    "agentId": agent_id,
+                    "config": {
+                        "options": {
+                            key: value
+                        }
+                    }
+                });
+                if self.info["features"]["providerSwitching"] == true {
+                    request["expectedProvider"] = json!(provider);
+                }
+                let response = self.rpc.request(request).await?;
+                if response["payload"]["accepted"] != true {
+                    bail!("会话选项未被接受");
+                }
+                self.refresh().await?;
                 self.sync("after").await?;
             }
             Command::Rename { agent_id, name } => {

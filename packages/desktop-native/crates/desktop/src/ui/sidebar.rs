@@ -215,6 +215,7 @@ impl Desktop {
             &self.projects_open,
             self.settings.host().pinned_collapsed,
             &self.settings.host().pinned_order,
+            &self.settings.host().project_order,
         );
         let count = rows.len();
         let view = cx.entity().downgrade();
@@ -308,6 +309,15 @@ impl Desktop {
                         this.update_pinned_drag(event.event.position, cx);
                     },
                 ))
+                .on_drag_move(cx.listener(
+                    |this, event: &DragMoveEvent<pinned_order::ProjectDrag>, _, cx| {
+                        if event.drag(cx).endpoint != this.settings.endpoint {
+                            return;
+                        }
+                        this.project_drag_bounds = Some(event.bounds);
+                        this.update_project_drag(event.event.position, cx);
+                    },
+                ))
                 .flex_1()
                 .min_h_0()
                 .px_2(),
@@ -367,6 +377,10 @@ impl Desktop {
                                 "离线预览"
                             } else if self.state.ready {
                                 "已连接"
+                            } else if self.state.status.starts_with("正在连接")
+                                || self.state.status.starts_with("连接中断")
+                            {
+                                "连接中"
                             } else {
                                 "未连接"
                             }),
@@ -690,6 +704,40 @@ impl Desktop {
                     this.new_project_task(&project, window, cx)
                 })),
             );
+        }
+        if kind == Kind::Project && row.id != "unassigned" && self.sidebar_rename.is_none() {
+            let view = cx.entity().downgrade();
+            let target_id = row.id.clone();
+            let drag = pinned_order::ProjectDrag {
+                id: row.id.clone(),
+                endpoint: self.settings.endpoint.clone(),
+                title: row.title.clone(),
+            };
+            item = item
+                .relative()
+                .on_drag(drag, move |drag, _, window, cx| {
+                    let _ = view.update(cx, |this, cx| this.begin_project_drag(window, cx));
+                    cx.new(|_| drag.clone())
+                })
+                .on_drop(
+                    cx.listener(move |this, drag: &pinned_order::ProjectDrag, _, cx| {
+                        this.drop_project(drag, &target_id, cx)
+                    }),
+                );
+            if let Some((id, before)) = &self.project_drop_target
+                && id == &row.id
+            {
+                item = item.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .h(px(2.))
+                        .bg(rgb(GREEN))
+                        .when(*before, |line| line.top_0())
+                        .when(!*before, |line| line.bottom_0()),
+                );
+            }
         }
         if kind == Kind::Workspace {
             if row.pinned && self.sidebar_rename.is_none() {
