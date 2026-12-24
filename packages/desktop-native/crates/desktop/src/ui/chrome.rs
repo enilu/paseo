@@ -420,7 +420,7 @@ impl Desktop {
                 card = card.child(
                     div()
                         .text_sm()
-                        .text_color(rgb(if source.error_message.contains("刷新额度") {
+                        .text_color(rgb(if source.needs_manual_refresh {
                             MUTED
                         } else {
                             0xe5484d

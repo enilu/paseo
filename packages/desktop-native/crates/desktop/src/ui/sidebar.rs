@@ -105,17 +105,18 @@ impl Desktop {
         }
         for source in &self.state.usage.sources {
             if source.has_error && source.windows.is_empty() {
+                let (icon, color) = if source.needs_manual_refresh {
+                    (IconName::Network, MUTED)
+                } else {
+                    (IconName::CircleAlert, 0xe5484d)
+                };
                 row = row.child(
                     div()
                         .flex()
                         .items_center()
                         .gap_1()
                         .flex_none()
-                        .child(
-                            Icon::new(IconName::CircleAlert)
-                                .size(px(12.))
-                                .text_color(rgb(0xe5484d)),
-                        )
+                        .child(Icon::new(icon).size(px(12.)).text_color(rgb(color)))
                         .child(
                             div()
                                 .text_xs()

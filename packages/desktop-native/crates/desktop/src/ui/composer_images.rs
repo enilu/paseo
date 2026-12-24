@@ -684,6 +684,14 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.composer.read(cx).value().trim().is_empty()
+            || !self.current_images().is_empty()
+            || !self.current_attachments().is_empty()
+        {
+            self.local_error = "请先发送或清空当前输入，再编辑排队消息".into();
+            cx.notify();
+            return;
+        }
         let Some(items) = self.queued_messages.get_mut(key) else {
             return;
         };
@@ -698,6 +706,7 @@ impl Desktop {
         let text = item.text;
         let images = item.images;
         let attachments = item.attachments;
+        self.pasted_texts.remove(&target);
         self.composer
             .update(cx, |s, cx| s.set_value(text.clone(), window, cx));
         if !images.is_empty() {
@@ -814,7 +823,10 @@ impl Desktop {
         cx.notify();
     }
     pub(super) fn send_next_queued(&mut self, cx: &mut Context<Desktop>) {
-        let key = self.image_key();
+        if self.active_draft().is_some() || self.state.active_agent.is_empty() {
+            return;
+        }
+        let key = draft_key(&self.settings.endpoint, &self.state.active_agent);
         let Some(items) = self.queued_messages.get_mut(&key) else {
             return;
         };
@@ -825,11 +837,12 @@ impl Desktop {
         if items.is_empty() {
             self.queued_messages.remove(&key);
         }
-        if self.pending_send.is_some()
-            || !self.state.ready
-            || self.state.busy
-            || self.state.active_agent.is_empty()
-        {
+        let archived = self
+            .state
+            .agents
+            .iter()
+            .any(|a| text(a, "id") == self.state.active_agent && a["archivedAt"].is_string());
+        if self.pending_send.is_some() || !self.state.ready || self.state.busy || archived {
             self.queued_messages.entry(key).or_default().insert(0, item);
             return;
         }
@@ -894,6 +907,7 @@ impl Desktop {
             raw_body: item.text,
             pasted_texts: Vec::new(),
             entry: entry.clone(),
+            from_queue: true,
         });
         let old_len = self.state.timeline.entries.len();
         let timeline = Arc::make_mut(&mut self.state.timeline);

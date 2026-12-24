@@ -90,6 +90,7 @@ struct OptimisticSend {
     raw_body: String,
     pasted_texts: Vec<composer_assist::PastedText>,
     entry: Arc<paseo_native_protocol::TimelineEntry>,
+    from_queue: bool,
 }
 pub struct Desktop {
     runtime: Arc<tokio::runtime::Runtime>,
@@ -1385,6 +1386,28 @@ impl Desktop {
         let pending = self.optimistic_sends.remove(pos);
         let key = draft_key(&self.settings.endpoint, &pending.agent_id);
         let sent_key = format!("sent:{}", draft_key(&self.settings.endpoint, &pending.id));
+        if pending.from_queue {
+            let images = self.images.remove(&sent_key).unwrap_or_default();
+            if !images.is_empty() {
+                self.persist_images();
+            }
+            let attachments = self.attachments.remove(&sent_key).unwrap_or_default();
+            if !attachments.is_empty() {
+                self.persist_attachments();
+            }
+            self.queued_messages.entry(key).or_default().insert(
+                0,
+                QueuedComposerMessage {
+                    id: pending.id,
+                    text: pending.raw_body,
+                    images,
+                    attachments,
+                },
+            );
+            self.persist_queue();
+            self.local_error = error;
+            return;
+        }
         if !self.images.contains_key(&key)
             && let Some(imgs) = self.images.remove(&sent_key)
         {
@@ -1625,7 +1648,7 @@ impl Desktop {
             self.provider_controls_requested = None;
         }
         self.state = state;
-        if was_active && !is_active {
+        if !switched && self.active_draft().is_none() && was_active && !is_active {
             self.send_next_queued(cx);
         }
         if let Some(staged) = &self.staged_provider_switch {
@@ -1956,6 +1979,7 @@ impl Desktop {
             raw_body,
             pasted_texts: pasted,
             entry: entry.clone(),
+            from_queue: false,
         });
         let old_len = self.state.timeline.entries.len();
         let timeline = Arc::make_mut(&mut self.state.timeline);

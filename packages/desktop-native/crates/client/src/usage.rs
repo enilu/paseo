@@ -47,6 +47,8 @@ pub struct UsageSourceSummary {
     #[serde(default)]
     pub has_error: bool,
     #[serde(default)]
+    pub needs_manual_refresh: bool,
+    #[serde(default)]
     pub error_message: String,
     pub windows: Vec<UsageWindow>,
     #[serde(default)]
@@ -179,10 +181,13 @@ fn source_from_report(id: &str, entry: &paseo_native_protocol::Value) -> UsageSo
         };
     let detail_windows = parse_all_windows(effective);
     let windows = parse_windows(effective);
+    let needs_manual_refresh = text(report, "status") == "unavailable"
+        && text(&report["problem"], "detail") == "Manual refresh required";
     UsageSourceSummary {
         id: id.to_string(),
         label: text(entry, "sourceLabel").to_string(),
         has_error: report["status"] != "available",
+        needs_manual_refresh,
         error_message: report_error_message(report),
         windows,
         detail_windows,
@@ -314,6 +319,7 @@ pub async fn load_legacy_summary(rpc: &crate::transport::Rpc) -> Result<UsageSna
                 id,
                 label: text(provider, "displayName").to_string(),
                 has_error: text(provider, "status") != "available",
+                needs_manual_refresh: false,
                 error_message: text(provider, "error").to_string(),
                 windows,
                 detail_windows,
@@ -377,6 +383,7 @@ mod tests {
         });
         let source = source_from_report("antigravity:acc", &manual);
         assert!(source.has_error);
+        assert!(source.needs_manual_refresh);
         assert!(source.error_message.contains("刷新额度"));
 
         let cached = json!({
@@ -394,6 +401,7 @@ mod tests {
         });
         let source = source_from_report("codex:acc", &cached);
         assert!(source.has_error);
+        assert!(!source.needs_manual_refresh);
         assert_eq!(source.error_message, "rate limited");
         assert_eq!(source.windows.len(), 1);
         assert_eq!(source.windows[0].used_pct, Some(42.0));

@@ -400,6 +400,7 @@ pub fn start(runtime: &tokio::runtime::Handle, config: ConnectionConfig) -> Work
                                             if session.state.usage_loading {
                                                 continue;
                                             }
+                                            usage_tasks.abort_all();
                                             session.state.usage_loading=true;
                                             session.state.usage_error.clear();
                                             updates_tx.send_replace(session.state.clone());
@@ -509,7 +510,7 @@ pub fn start(runtime: &tokio::runtime::Handle, config: ConnectionConfig) -> Work
                                         }
                                         session.dirty=true;Ok(())
                                     },
-                                    _=usage_timer.tick(),if supports_usage=>{
+                                    _=usage_timer.tick(),if supports_usage && !session.state.usage_loading && usage_tasks.is_empty()=>{
                                         let rpc=connection.rpc.clone();
                                         let stream=usage_events.resubscribe();
                                         usage_tasks.spawn(async move {
