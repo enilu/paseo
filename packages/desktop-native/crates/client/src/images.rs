@@ -71,7 +71,7 @@ pub fn validate_batch(images: &[ComposerImage]) -> Result<()> {
     );
     Ok(())
 }
-pub fn encode(images: &[ComposerImage]) -> Result<Vec<Value>> {
+pub fn read_batch(images: &[ComposerImage]) -> Result<Vec<Vec<u8>>> {
     validate_batch(images)?;
     let mut total = 0;
     images
@@ -84,9 +84,15 @@ pub fn encode(images: &[ComposerImage]) -> Result<Vec<Value>> {
                 bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
                 "图片附件格式错误，请重新添加"
             );
-            Ok(json!({"data":STANDARD.encode(bytes),"mimeType":"image/png"}))
+            Ok(bytes)
         })
         .collect()
+}
+pub fn encode(images: &[ComposerImage]) -> Result<Vec<Value>> {
+    Ok(read_batch(images)?
+        .into_iter()
+        .map(|bytes| json!({"data":STANDARD.encode(bytes),"mimeType":"image/png"}))
+        .collect())
 }
 
 #[cfg(test)]

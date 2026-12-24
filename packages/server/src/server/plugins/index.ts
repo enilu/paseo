@@ -843,6 +843,7 @@ export class PluginService {
           label: source.label,
           icon: source.icon,
           providers: source.providers ?? (source.provider ? [source.provider] : undefined),
+          refresh: source.refresh,
           discover: async (scope) => {
             const launch =
               scope.kind === "global" && source.provider

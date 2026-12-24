@@ -270,11 +270,8 @@ impl Desktop {
                 self.open_tabs.retain(|id| !archived.contains(id.as_str()));
                 self.settings.host_mut().workspace_agents.remove(&target);
                 self.settings.host_mut().open_tabs = self.open_tabs.clone();
-                if !self.temporary_connection
-                    && let Err(error) = self.settings.save()
-                {
-                    self.local_error = error.to_string();
-                }
+                self.save_settings_async();
+                self.sync_open_tabs();
                 self.sidebar_archive_pending = false;
                 self.sidebar_archive_target = None;
                 if self

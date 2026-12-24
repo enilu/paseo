@@ -282,7 +282,7 @@ fn filtered_rows(
 ) -> Vec<Row> {
     let query = query.trim().to_lowercase();
     let mut projects = HashMap::new();
-    for p in &state.projects {
+    for p in state.projects.iter() {
         let id = text(p, "projectId");
         if id.is_empty() {
             continue;
@@ -304,7 +304,7 @@ fn filtered_rows(
         .map(|w| text(w, "id"))
         .collect::<HashSet<_>>();
     let mut other = Vec::new();
-    for a in &state.agents {
+    for a in state.agents.iter() {
         if filter.excluded.contains(text(a, "workspaceId"))
             || (filter.archived_only && !a["archivedAt"].is_string())
         {
@@ -320,7 +320,7 @@ fn filtered_rows(
             other.push(a);
         }
     }
-    for w in &state.workspaces {
+    for w in state.workspaces.iter() {
         if filter.excluded.contains(text(w, "id"))
             || (filter.archived_only && !by_workspace.contains_key(text(w, "id")))
         {
@@ -470,15 +470,16 @@ fn filtered_rows(
 mod tests {
     use super::*;
     use paseo_native_protocol::json;
+    use std::sync::Arc;
     #[test]
     fn pinned_workspaces_are_not_duplicated_and_search_keeps_matching_chats() {
         let state = Snapshot {
-            projects: vec![json!({"projectId":"p","projectDisplayName":"Project"})],
+            projects: vec![json!({"projectId":"p","projectDisplayName":"Project"})].into(),
             workspaces: vec![
                 json!({"id":"pin","name":"置顶任务","projectId":"p","pinnedAt":"2026-12-18","status":"needs_input"}),
                 json!({"id":"regular","name":"Other","projectId":"p"}),
-            ],
-            agents: vec![json!({"id":"a","title":"needle","workspaceId":"pin"})],
+            ].into(),
+            agents: vec![json!({"id":"a","title":"needle","workspaceId":"pin"})].into(),
             ..Default::default()
         };
         let all = sidebar_rows(
@@ -546,7 +547,8 @@ mod tests {
             projects: vec![
                 json!({"projectId":"a","projectDisplayName":"Alpha"}),
                 json!({"projectId":"b","projectDisplayName":"Beta"}),
-            ],
+            ]
+            .into(),
             ..Default::default()
         };
         let rows = sidebar_rows(
@@ -586,13 +588,13 @@ mod tests {
             projects: vec![
                 json!({"projectId":"p","projectDisplayName":"Paseo","projectRootPath":"/paseo"}),
                 json!({"projectId":"empty","projectDisplayName":"Empty"}),
-            ],
+            ].into(),
             workspaces: vec![
                 json!({"id":"w","projectId":"p","name":"main","projectDisplayName":"Paseo","workspaceDirectory":"/paseo"}),
-            ],
+            ].into(),
             agents: vec![
                 json!({"id":"a","workspaceId":"w","title":"Review client","provider":"codex"}),
-            ],
+            ].into(),
             ..Default::default()
         }
     }
@@ -609,8 +611,7 @@ mod tests {
     #[test]
     fn expanding_projects_and_workspaces_reveals_their_own_conversations() {
         let mut state = sample();
-        state
-            .projects
+        Arc::make_mut(&mut state.projects)
             .push(json!({"projectId":"other","projectDisplayName":"Paseo"}));
         let rows = rows(
             &state,
@@ -649,8 +650,7 @@ mod tests {
     #[test]
     fn orphaned_and_archived_conversations_remain_reachable_when_requested() {
         let mut state = sample();
-        state
-            .agents
+        Arc::make_mut(&mut state.agents)
             .push(json!({"id":"old","title":"Old conversation","archivedAt":"2026-12-17"}));
         let open = HashSet::from(["unassigned".into()]);
         assert!(

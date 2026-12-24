@@ -54,15 +54,15 @@ impl Desktop {
             can_fork_at_message: true,
             ..Default::default()
         };
-        state.workspaces = vec![
+        state.workspaces = Arc::new(vec![
             json!({"id":"preview-workspace","projectId":"preview-project","name":"Windows 客户端界面优化","projectDisplayName":"Paseo","workspaceDirectory":"C:/projects/paseo","pinnedAt":"2026-12-18T00:00:00Z"}),
-        ];
-        state.projects = vec![
+        ]);
+        state.projects = Arc::new(vec![
             json!({"projectId":"preview-project","projectDisplayName":"Paseo","projectRootPath":"C:/projects/paseo"}),
-        ];
-        state.providers = vec![
+        ]);
+        state.providers = Arc::new(vec![
             json!({"provider":"codex","enabled":true,"status":"ready","models":[{"id":"gpt-5.4","isDefault":true,"thinkingOptions":[{"id":"low"},{"id":"high"}]}],"modes":[{"id":"default"},{"id":"plan"}]}),
-        ];
+        ]);
         for (i, title) in [
             "Windows 客户端界面优化",
             "排查工作区连接问题",
@@ -74,10 +74,10 @@ impl Desktop {
         .iter()
         .enumerate()
         {
-            state.agents.push(json!({"id":format!("preview-{i}"),"title":title,"provider":"codex","model":"gpt-5.4","status":"idle","cwd":"C:/projects/paseo","workspaceId":"preview-workspace","currentModeId":"default","availableModes":[{"id":"default"},{"id":"plan"}],"thinkingOptionId":"high"}));
+            Arc::make_mut(&mut state.agents).push(json!({"id":format!("preview-{i}"),"title":title,"provider":"codex","model":"gpt-5.4","status":"idle","cwd":"C:/projects/paseo","workspaceId":"preview-workspace","currentModeId":"default","availableModes":[{"id":"default"},{"id":"plan"}],"thinkingOptionId":"high"}));
         }
         if std::env::args().any(|a| a == "--preview-running") {
-            state.agents[0]["status"] = json!("running");
+            Arc::make_mut(&mut state.agents)[0]["status"] = json!("running");
         }
         let entries = vec![
             json!({"type":"user_message","messageId":"preview-user","text":"帮我整理一下桌面客户端的界面，让聊天更清晰，模型设置也更方便一些。"}),
@@ -318,17 +318,51 @@ impl Desktop {
             DialogKind::Share => self.share_form(cx),
             DialogKind::Details => self.details_form(),
             DialogKind::DraftContext => self.fork_context_view(cx),
-            DialogKind::Usage => self.usage_form(),
+            DialogKind::Usage => self.usage_form(cx),
         })
         .into_any_element()
     }
-    fn usage_form(&self) -> AnyElement {
+    fn usage_form(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut body = div()
             .flex()
             .flex_col()
             .gap_3()
             .max_h(px(560.))
-            .overflow_y_scrollbar();
+            .overflow_y_scrollbar()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(rgb(if self.state.usage_error.is_empty() {
+                                MUTED
+                            } else {
+                                0xe5484d
+                            }))
+                            .when(!self.state.usage_error.is_empty(), |el| {
+                                el.child(self.state.usage_error.clone())
+                            }),
+                    )
+                    .child(
+                        Button::new("refresh-usage")
+                            .label(if self.state.usage_loading {
+                                "刷新中…"
+                            } else {
+                                "刷新额度"
+                            })
+                            .ghost()
+                            .small()
+                            .disabled(!self.state.ready || self.state.usage_loading)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.dispatch(Command::RefreshUsage, cx);
+                            })),
+                    ),
+            );
         for source in &self.state.usage.sources {
             let name = if source.label.is_empty() {
                 source.id.clone()

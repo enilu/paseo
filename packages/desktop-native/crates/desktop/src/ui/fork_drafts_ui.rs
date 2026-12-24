@@ -418,11 +418,11 @@ impl Desktop {
                 let wid = format!("preview-workspace-{}", d.id);
                 workspace["id"] = json!(wid);
                 workspace["name"] = json!("新工作区");
-                state.workspaces.push(workspace.clone());
+                Arc::make_mut(&mut state.workspaces).push(workspace.clone());
                 agent["workspaceId"] = workspace["id"].clone();
             }
             state.active_agent = text(&agent, "id").into();
-            state.agents.push(agent);
+            Arc::make_mut(&mut state.agents).push(agent);
             state.timeline = Arc::new(paseo_native_protocol::Timeline::default());
             state.submitted_draft = Some(d.id);
             self.receive(state, window, cx);

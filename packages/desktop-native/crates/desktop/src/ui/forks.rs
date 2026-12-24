@@ -202,9 +202,7 @@ impl Desktop {
         let moved = self.open_tabs.remove(from_idx);
         self.open_tabs.insert(to_idx, moved);
         self.settings.host_mut().open_tabs = self.open_tabs.clone();
-        if !self.temporary_connection {
-            let _ = self.settings.save();
-        }
+        self.save_settings_async();
         cx.notify();
     }
     pub(super) fn close_other_tabs(&mut self, keep_id: &str, cx: &mut Context<Self>) {
@@ -233,9 +231,8 @@ impl Desktop {
             self.open_tabs.retain(|t| t != &id);
         }
         self.settings.host_mut().open_tabs = self.open_tabs.clone();
-        if !self.temporary_connection {
-            let _ = self.settings.save();
-        }
+        self.save_settings_async();
+        self.sync_open_tabs();
         if self.state.active_agent != keep_id {
             self.dispatch(Command::Open(keep_id.to_string()), cx);
         }
@@ -273,9 +270,8 @@ impl Desktop {
             self.open_tabs.retain(|t| t != &id);
         }
         self.settings.host_mut().open_tabs = self.open_tabs.clone();
-        if !self.temporary_connection {
-            let _ = self.settings.save();
-        }
+        self.save_settings_async();
+        self.sync_open_tabs();
         if closing_active {
             self.dispatch(Command::Open(from_id.to_string()), cx);
         }
@@ -302,9 +298,8 @@ impl Desktop {
         }
         self.open_tabs.retain(|id| id != target);
         self.settings.host_mut().open_tabs = self.open_tabs.clone();
-        if !self.temporary_connection {
-            let _ = self.settings.save();
-        }
+        self.save_settings_async();
+        self.sync_open_tabs();
         if self.state.active_agent == target && self.active_fork_draft.is_none() {
             let workspace = self.current_agent()["workspaceId"].clone();
             let same_workspace = self
@@ -338,9 +333,8 @@ impl Desktop {
                 if !self.open_tabs.contains(&id) {
                     self.open_tabs.push(id.clone());
                     self.settings.host_mut().open_tabs = self.open_tabs.clone();
-                    if !self.temporary_connection {
-                        let _ = self.settings.save();
-                    }
+                    self.save_settings_async();
+                    self.sync_open_tabs();
                 }
                 if self.active_fork_draft.is_some() {
                     self.leave_fork_draft(window, cx);

@@ -13,7 +13,8 @@ pub fn hello(client_id: &str, password: &str) -> Value {
         "hello_rejection":true, "all_providers":true,
         "owned_subscriptions":true, "explicit_event_subscriptions":true,
         "selective_agent_timeline":true, "reasoning_merge_enum":true,
-        "timeline_replacement_invalidation":true, "timeline_rewind_operations":true
+        "timeline_replacement_invalidation":true, "timeline_rewind_operations":true,
+        "compact_provider_snapshots":true
     }});
     if !password.is_empty() {
         v["auth"] = json!({"kind":"password","password":password});
@@ -23,6 +24,63 @@ pub fn hello(client_id: &str, password: &str) -> Value {
 
 pub fn session(message: Value) -> Value {
     json!({"type":"session", "message":message})
+}
+
+/// Expands either a compact provider snapshot (`compactSnapshot`) or legacy `entries`.
+pub fn expand_provider_snapshot(payload: &Value) -> Vec<Value> {
+    if let Some(compact) = payload.get("compactSnapshot").filter(|v| v.is_object())
+        && let Some(entries) = compact.get("entries").and_then(Value::as_array)
+    {
+        let thinking_sets = compact
+            .get("thinkingSets")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        return entries
+            .iter()
+            .map(|entry| {
+                let Some(entry_obj) = entry.as_object() else {
+                    return entry.clone();
+                };
+                let provider = text(entry, "provider").to_string();
+                let Some(models) = entry_obj.get("models").and_then(Value::as_array) else {
+                    return entry.clone();
+                };
+                let mut expanded_entry = entry_obj.clone();
+                let expanded_models: Vec<Value> = models
+                    .iter()
+                    .map(|model| {
+                        let Some(mut obj) = model.as_object().cloned() else {
+                            return model.clone();
+                        };
+                        obj.entry("provider".to_string())
+                            .or_insert_with(|| json!(provider));
+                        if let Some(idx) = obj
+                            .remove("thinkingSet")
+                            .and_then(|v| v.as_u64())
+                            .map(|v| v as usize)
+                            && let Some(set) = thinking_sets.get(idx)
+                        {
+                            if let Some(options) = set.get("options") {
+                                obj.insert("thinkingOptions".into(), options.clone());
+                            }
+                            if let Some(default_id) = set.get("defaultOptionId") {
+                                obj.insert("defaultThinkingOptionId".into(), default_id.clone());
+                            }
+                        }
+                        Value::Object(obj)
+                    })
+                    .collect();
+                expanded_entry.insert("models".into(), Value::Array(expanded_models));
+                Value::Object(expanded_entry)
+            })
+            .collect();
+    }
+    payload
+        .get("entries")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
 }
 
 pub fn unwrap_session(value: Value) -> Value {
@@ -138,10 +196,31 @@ pub struct Timeline {
     pub end: Option<Cursor>,
     pub has_older: bool,
     pub revision: u64,
+    pub reset_count: u64,
     positions: Arc<std::collections::HashMap<String, usize>>,
 }
 
 impl Timeline {
+    pub fn from_snapshot(
+        epoch: String,
+        entries: Vec<Arc<TimelineEntry>>,
+        start: Option<Cursor>,
+        end: Option<Cursor>,
+        has_older: bool,
+    ) -> Self {
+        let mut timeline = Self {
+            entries,
+            epoch,
+            start,
+            end,
+            has_older,
+            revision: 1,
+            reset_count: 0,
+            positions: Arc::default(),
+        };
+        timeline.reindex();
+        timeline
+    }
     fn reindex(&mut self) {
         self.positions = Arc::new(
             self.entries
@@ -162,6 +241,7 @@ impl Timeline {
             self.positions = Default::default();
             self.start = None;
             self.end = None;
+            self.reset_count += 1;
         }
         self.epoch = epoch.to_string();
         if let Some(retirements) = page["retirements"].as_array() {
@@ -220,6 +300,43 @@ impl Timeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expands_compact_provider_snapshot_and_falls_back_to_entries() {
+        let compact = json!({
+            "compactSnapshot": {
+                "thinkingSets": [
+                    {
+                        "options": [{"id": "low", "label": "Low"}, {"id": "high", "label": "High"}],
+                        "defaultOptionId": "high"
+                    }
+                ],
+                "entries": [
+                    {
+                        "provider": "codex",
+                        "models": [
+                            {"id": "gpt-5", "thinkingSet": 0}
+                        ]
+                    }
+                ]
+            }
+        });
+        let expanded = expand_provider_snapshot(&compact);
+        assert_eq!(expanded.len(), 1);
+        assert_eq!(expanded[0]["models"][0]["provider"], "codex");
+        assert_eq!(expanded[0]["models"][0]["defaultThinkingOptionId"], "high");
+        assert_eq!(
+            expanded[0]["models"][0]["thinkingOptions"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(expanded[0]["models"][0].get("thinkingSet").is_none());
+
+        let legacy = json!({"entries": [{"provider": "claude"}]});
+        assert_eq!(expand_provider_snapshot(&legacy)[0]["provider"], "claude");
+    }
     #[test]
     fn timeline_turn_ids_survive_projection_and_legacy_entries_remain_compatible() {
         let base = json!({"item":{"type":"assistant_message","text":"reply"},"seqStart":1,"seqEnd":2,"timestamp":"2026-12-18T00:00:05Z"});
@@ -337,5 +454,48 @@ mod tests {
         assert_eq!(t.end.unwrap().seq, 10);
         assert!(t.has_older);
         assert_eq!(t.entries.len(), 2);
+    }
+
+    #[test]
+    fn same_epoch_reset_increments_reset_count_and_replaces_entries() {
+        let mut t = Timeline::from_snapshot(
+            "one".into(),
+            vec![Arc::new(TimelineEntry {
+                item: json!({"type":"assistant_message","messageId":"old","text":"ancient"}),
+                seq_start: 1,
+                seq_end: 1,
+                timestamp: String::new(),
+                turn_id: None,
+            })],
+            Some(Cursor {
+                epoch: "one".into(),
+                seq: 1,
+            }),
+            Some(Cursor {
+                epoch: "one".into(),
+                seq: 1,
+            }),
+            false,
+        );
+        assert_eq!(t.reset_count, 0);
+        // Incremental append keeps reset_count unchanged.
+        let mut incremental = page(2, "next");
+        incremental["entries"][0]["item"]["messageId"] = json!("next");
+        incremental["entries"][0]["seqStart"] = json!(2);
+        t.apply_page(&incremental).unwrap();
+        assert_eq!(t.reset_count, 0);
+        assert_eq!(t.entries.len(), 2);
+
+        // Same-epoch tail reset clears old entries and increments reset_count.
+        let mut tail_reset = page(200, "latest");
+        tail_reset["direction"] = json!("tail");
+        tail_reset["reset"] = json!(true);
+        tail_reset["entries"][0]["item"]["messageId"] = json!("latest");
+        tail_reset["entries"][0]["seqStart"] = json!(200);
+        t.apply_page(&tail_reset).unwrap();
+        assert_eq!(t.reset_count, 1);
+        assert_eq!(t.epoch, "one");
+        assert_eq!(t.entries.len(), 1);
+        assert_eq!(t.entries[0].body(), "latest");
     }
 }

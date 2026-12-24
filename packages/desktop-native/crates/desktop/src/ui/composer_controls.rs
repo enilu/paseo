@@ -918,9 +918,7 @@ impl Desktop {
             return;
         }
         if self.stress {
-            if let Some(a) = self
-                .state
-                .agents
+            if let Some(a) = Arc::make_mut(&mut self.state.agents)
                 .iter_mut()
                 .find(|a| a["id"] == agent["id"])
             {
@@ -1139,9 +1137,7 @@ impl Desktop {
         self.remember_provider_pref(text(&live_agent, "provider"), field, &value);
         if self.stress {
             // Preview is isolated from the network and saved configuration.
-            if let Some(a) = self
-                .state
-                .agents
+            if let Some(a) = Arc::make_mut(&mut self.state.agents)
                 .iter_mut()
                 .find(|a| a["id"] == live_agent["id"])
             {

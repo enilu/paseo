@@ -46,6 +46,8 @@ async fn main() -> Result<()> {
             client_id: Uuid::new_v4().to_string(),
             active_agent: String::new(),
             password: std::env::var("PASEO_NATIVE_PASSWORD").unwrap_or_default(),
+            open_tabs: Vec::new(),
+            cache_dir: None,
         },
     );
     let mut updates = worker.updates.clone();
@@ -526,6 +528,8 @@ async fn main() -> Result<()> {
             client_id: Uuid::new_v4().to_string(),
             active_agent: String::new(),
             password: std::env::var("PASEO_NATIVE_PASSWORD").unwrap_or_default(),
+            open_tabs: Vec::new(),
+            cache_dir: None,
         },
     );
     let mut updates = worker.updates.clone();

@@ -195,7 +195,7 @@ impl Desktop {
             self.settings.chat.display,
         );
         let count = self.state.timeline.entries.len();
-        self.list.splice(0..count, count);
+        self.list.remeasure_items(0..count);
         cx.notify();
     }
     pub(super) fn chat_setting_changed(

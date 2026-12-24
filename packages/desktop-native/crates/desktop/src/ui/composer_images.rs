@@ -707,12 +707,12 @@ impl Desktop {
         if !attachments.is_empty() {
             self.attachments.insert(target.clone(), attachments.clone());
         }
-        self.send_with_behavior(
+        let dispatched = self.send_with_behavior(
             paseo_native_client::controller::SendBehavior::Interrupt,
             window,
             cx,
         );
-        if self.pending_send.is_none() {
+        if !dispatched {
             // `send_with_behavior` can decline without dispatching (for
             // example after a reconnect race). Restore the queue item rather
             // than silently dropping it.

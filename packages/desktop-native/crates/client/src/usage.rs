@@ -163,13 +163,31 @@ fn source_from_report(id: &str, entry: &paseo_native_protocol::Value) -> UsageSo
 /// falling back to all windows when a source sends none).
 pub async fn load_summary(
     rpc: &crate::transport::Rpc,
+    stream: tokio::sync::broadcast::Receiver<paseo_native_protocol::Value>,
+) -> Result<UsageSnapshot> {
+    load_summary_inner(rpc, stream, false).await
+}
+
+pub async fn load_summary_force(
+    rpc: &crate::transport::Rpc,
+    stream: tokio::sync::broadcast::Receiver<paseo_native_protocol::Value>,
+) -> Result<UsageSnapshot> {
+    load_summary_inner(rpc, stream, true).await
+}
+
+async fn load_summary_inner(
+    rpc: &crate::transport::Rpc,
     mut stream: tokio::sync::broadcast::Receiver<paseo_native_protocol::Value>,
+    force_refresh: bool,
 ) -> Result<UsageSnapshot> {
     let request_id = uuid::Uuid::new_v4().to_string();
-    let request = json!({
+    let mut request = json!({
         "type": "usage.list_reports.request",
         "requestId": request_id,
     });
+    if force_refresh {
+        request["forceRefresh"] = json!(true);
+    }
     // Do not register this as a normal correlated RPC. The daemon sends one
     // `usage.list_reports.update` for every source with the same requestId,
     // and the transport would otherwise resolve the pending request on the

@@ -15,6 +15,26 @@ impl std::fmt::Display for DaemonError {
     }
 }
 impl std::error::Error for DaemonError {}
+#[derive(Debug)]
+pub struct RequestTimeout {
+    pub read_only: bool,
+    pub seconds: u64,
+}
+impl std::fmt::Display for RequestTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.read_only {
+            write!(f, "请求超时（{} 秒），请重试", self.seconds)
+        } else {
+            write!(
+                f,
+                "请求超时（{} 秒）；如涉及修改操作，请先核对服务端状态后再重试",
+                self.seconds
+            )
+        }
+    }
+}
+impl std::error::Error for RequestTimeout {}
+
 enum Outgoing {
     Request(Value, Reply),
     Notify(Value),
@@ -28,13 +48,33 @@ pub struct Rpc {
 
 impl Rpc {
     pub async fn request(&self, message: Value) -> Result<Value> {
-        self.request_with_timeout(message, Duration::from_secs(20))
+        self.request_with_timeout(message, Duration::from_secs(60))
             .await
     }
-    pub async fn request_with_timeout(
+    pub async fn request_read(&self, message: Value, timeout: Duration) -> Result<Value> {
+        self.request_inner(message, timeout, true).await
+    }
+    pub async fn request_read_with_retry(
+        &self,
+        message: Value,
+        timeout: Duration,
+    ) -> Result<Value> {
+        match self.request_read(message.clone(), timeout).await {
+            Err(err) if err.downcast_ref::<RequestTimeout>().is_some() => {
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                self.request_read(message, timeout).await
+            }
+            other => other,
+        }
+    }
+    pub async fn request_with_timeout(&self, message: Value, timeout: Duration) -> Result<Value> {
+        self.request_inner(message, timeout, false).await
+    }
+    async fn request_inner(
         &self,
         mut message: Value,
         timeout: Duration,
+        read_only: bool,
     ) -> Result<Value> {
         let id = Uuid::new_v4().to_string();
         message["requestId"] = json!(id);
@@ -45,7 +85,12 @@ impl Rpc {
             .context("Connection closed")?;
         tokio::time::timeout(timeout, rx)
             .await
-            .context("Request timed out; check server state before retrying a mutation")?
+            .map_err(|_| {
+                anyhow::Error::new(RequestTimeout {
+                    read_only,
+                    seconds: timeout.as_secs(),
+                })
+            })?
             .context("Connection closed before acknowledgement")?
     }
 
@@ -122,7 +167,7 @@ impl Connection {
             .max_message_size(Some(64 * 1024 * 1024))
             .max_frame_size(Some(64 * 1024 * 1024));
         let (mut socket, _) = tokio::time::timeout(
-            Duration::from_secs(10),
+            Duration::from_secs(15),
             tokio_tungstenite::connect_async_with_config(endpoint, Some(config), false),
         )
         .await
@@ -131,7 +176,7 @@ impl Connection {
         socket
             .send(Message::Text(hello(client_id, password).to_string().into()))
             .await?;
-        let server_info = tokio::time::timeout(Duration::from_secs(10), async {
+        let server_info = tokio::time::timeout(Duration::from_secs(15), async {
             loop {
                 let frame = socket
                     .next()
@@ -278,5 +323,21 @@ mod tests {
         assert!(text(&event, "reason").contains("60"));
         let _ = finish.send(());
         server.await.unwrap();
+    }
+    #[test]
+    fn timeout_errors_distinguish_reads_from_mutations() {
+        let read_err = RequestTimeout {
+            read_only: true,
+            seconds: 60,
+        }
+        .to_string();
+        assert!(read_err.contains("60"));
+        assert!(!read_err.contains("修改操作"));
+        let mutation_err = RequestTimeout {
+            read_only: false,
+            seconds: 60,
+        }
+        .to_string();
+        assert!(mutation_err.contains("修改操作"));
     }
 }

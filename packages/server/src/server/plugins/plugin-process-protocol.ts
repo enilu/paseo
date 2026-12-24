@@ -55,6 +55,7 @@ export interface PluginUsageSourceMetadata {
   label: string;
   provider?: string;
   providers?: string[];
+  refresh?: "automatic" | "manual";
   icon?: string;
 }
 
@@ -310,6 +311,7 @@ const usageSourceMetadataSchema = z
     label: z.string().min(1),
     provider: z.string().min(1).optional(),
     providers: z.array(z.string().min(1)).optional(),
+    refresh: z.enum(["automatic", "manual"]).optional(),
     icon: z.string().optional(),
   })
   .strict();

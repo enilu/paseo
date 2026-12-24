@@ -23,6 +23,8 @@ export interface UsageSource {
   icon?: string;
   /** Provider IDs associated with this source, used for default visibility and scoped host discovery. */
   providers?: readonly string[];
+  /** "manual" fetches only on an explicit refresh; absent means "automatic". */
+  refresh?: "automatic" | "manual";
   discover(scope: UsageScope): Promise<unknown>;
   fetch(input: unknown): Promise<unknown>;
 }
@@ -566,6 +568,24 @@ export class UsageSourceRegistry {
     // Account identity groups cards; the ordered login set identifies a fetch result.
     const cacheKey = cacheIdentity(id, known);
     const cached = this.cache.get(cacheKey);
+    if (!forceRefresh && known.source.refresh === "manual") {
+      if (cached) return Promise.resolve(cached.entry);
+      return Promise.resolve({
+        id,
+        sourceId: known.source.id,
+        sourceLabel: known.source.label,
+        icon: known.source.icon,
+        account: { label: known.label },
+        fetchedAt: new Date(this.now()).toISOString(),
+        report: {
+          status: "unavailable",
+          problem: {
+            kind: "no_quota",
+            detail: "Manual refresh required",
+          },
+        },
+      });
+    }
     if (!forceRefresh && cached && this.now() - cached.at < this.freshFor(cacheKey, cached.entry))
       return Promise.resolve(cached.entry);
     const pending = this.pending.get(cacheKey);

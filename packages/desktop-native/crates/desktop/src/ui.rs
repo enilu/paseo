@@ -84,6 +84,13 @@ struct QuestionForm {
     id: String,
     questions: Vec<Question>,
 }
+struct OptimisticSend {
+    id: String,
+    agent_id: String,
+    raw_body: String,
+    pasted_texts: Vec<composer_assist::PastedText>,
+    entry: Arc<paseo_native_protocol::TimelineEntry>,
+}
 pub struct Desktop {
     runtime: Arc<tokio::runtime::Runtime>,
     settings: Settings,
@@ -125,7 +132,11 @@ pub struct Desktop {
     auto_older_key: Option<(String, u64)>,
     chat_search: chat_search::ChatSearchState,
     chat_search_input: Entity<InputState>,
-    markdown_order: std::collections::VecDeque<String>,
+    markdown_stamps: HashMap<String, u64>,
+    markdown_clock: u64,
+    last_derived_at: Option<std::time::Instant>,
+    last_derived_len: usize,
+    last_derived_active: bool,
     pasted_texts: HashMap<String, Vec<composer_assist::PastedText>>,
     pasted_preview: Option<composer_assist::PastedText>,
     input_history: HashMap<String, Vec<String>>,
@@ -180,6 +191,7 @@ pub struct Desktop {
     questions: Vec<QuestionForm>,
     responding: HashSet<String>,
     pending_send: Option<(String, String, String)>,
+    optimistic_sends: Vec<OptimisticSend>,
     pending_stop: Option<(String, u64)>,
     drafts: HashMap<String, String>,
     images: HashMap<String, Vec<paseo_native_client::images::ComposerImage>>,
@@ -742,7 +754,11 @@ impl Desktop {
             list,
             history_views: Default::default(),
             markdown: HashMap::new(),
-            markdown_order: std::collections::VecDeque::new(),
+            markdown_stamps: HashMap::new(),
+            markdown_clock: 0,
+            last_derived_at: None,
+            last_derived_len: 0,
+            last_derived_active: false,
             closed_tabs: Vec::new(),
             auto_older_key: None,
             chat_search: chat_search::ChatSearchState::default(),
@@ -759,6 +775,7 @@ impl Desktop {
             questions: Vec::new(),
             responding: HashSet::new(),
             pending_send: None,
+            optimistic_sends: Vec::new(),
             pending_stop: None,
             images: if preview || temporary_endpoint.is_some() {
                 HashMap::new()
@@ -1121,6 +1138,22 @@ impl Desktop {
             )
             .into_any_element()
     }
+    fn save_settings_async(&self) {
+        if self.temporary_connection {
+            return;
+        }
+        let settings = self.settings.clone();
+        self.runtime.spawn_blocking(move || {
+            let _ = settings.save();
+        });
+    }
+    fn sync_open_tabs(&self) {
+        if let Some(worker) = &self.worker {
+            let _ = worker
+                .commands
+                .try_send(Command::OpenTabs(self.open_tabs.clone()));
+        }
+    }
     fn dispatch(&mut self, command: Command, cx: &mut Context<Self>) {
         if matches!(command, Command::Open(_) | Command::CloseView)
             && self.active_fork_draft.is_some()
@@ -1133,9 +1166,15 @@ impl Desktop {
         let priority = matches!(command, Command::Stop(_) | Command::Permission { .. });
         let sharing = matches!(command, Command::Share { .. });
         let cancel_share = matches!(command, Command::CancelShare);
+        let sending = matches!(
+            command,
+            Command::Send { .. } | Command::ProviderSwitch { .. }
+        );
         let background_read = matches!(
             command,
             Command::Outline
+                | Command::RefreshUsage
+                | Command::OpenTabs(_)
                 | Command::Providers(_)
                 | Command::ProviderControls { .. }
                 | Command::ListCommands { .. }
@@ -1143,13 +1182,11 @@ impl Desktop {
                 | Command::ClientHeartbeat { .. }
         );
         if let Command::Open(id) = command {
-            if !self.state.ready || (self.state.busy && !self.state.view_loading) {
+            if !self.state.ready || self.state.busy {
                 return;
             }
-            self.remember_history_view();
             if let Some(worker) = &self.worker {
                 worker.views.send_replace(Some(id));
-                self.state.busy = true;
                 self.state.view_loading = true;
                 self.local_error.clear();
             }
@@ -1157,7 +1194,7 @@ impl Desktop {
             return;
         }
         if !self.state.ready
-            || (!priority && !cancel_share && !background_read && self.state.busy)
+            || (!priority && !cancel_share && !background_read && !sending && self.state.busy)
             || (sharing && self.state.share_busy)
         {
             return;
@@ -1173,7 +1210,7 @@ impl Desktop {
             } else {
                 if sharing {
                     self.state.share_busy = true;
-                } else if !priority && !cancel_share && !background_read {
+                } else if !priority && !cancel_share && !background_read && !sending {
                     self.state.busy = true;
                 }
                 self.local_error.clear();
@@ -1263,6 +1300,7 @@ impl Desktop {
         self.observer = None;
         self.worker = None;
         self.pending_send = None;
+        self.optimistic_sends.clear();
         self.stress = false;
         self.state = Snapshot::default();
         self.local_error.clear();
@@ -1275,6 +1313,12 @@ impl Desktop {
                 client_id: self.settings.client_id.clone(),
                 password,
                 active_agent: self.settings.host().active_agent,
+                open_tabs: self.settings.host().open_tabs,
+                cache_dir: if self.temporary_connection {
+                    None
+                } else {
+                    Settings::timeline_cache_dir().ok()
+                },
             },
         );
         let mut updates = worker.updates.clone();
@@ -1297,7 +1341,82 @@ impl Desktop {
         self.worker = Some(worker);
         cx.notify();
     }
-    fn receive(&mut self, state: Snapshot, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply_optimistic_sends(&mut self, state: &mut Snapshot) {
+        if self.optimistic_sends.is_empty() {
+            return;
+        }
+        let active_agent = state.active_agent.clone();
+        // Drop optimistic messages once the daemon returns the canonical entry.
+        self.optimistic_sends.retain(|pending| {
+            if pending.agent_id != active_agent {
+                return true;
+            }
+            !state.timeline.entries.iter().any(|entry| {
+                text(&entry.item, "clientMessageId") == pending.id
+                    || text(&entry.item, "messageId") == pending.id
+            })
+        });
+        let to_append: Vec<Arc<paseo_native_protocol::TimelineEntry>> = self
+            .optimistic_sends
+            .iter()
+            .filter(|pending| pending.agent_id == active_agent)
+            .map(|pending| pending.entry.clone())
+            .collect();
+        if !to_append.is_empty() {
+            let timeline = Arc::make_mut(&mut state.timeline);
+            timeline.entries.extend(to_append);
+            timeline.revision = timeline.revision.wrapping_add(1);
+        }
+    }
+    fn rollback_optimistic_send(
+        &mut self,
+        failed_id: &str,
+        error: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pos) = self
+            .optimistic_sends
+            .iter()
+            .position(|pending| pending.id == failed_id)
+        else {
+            return;
+        };
+        let pending = self.optimistic_sends.remove(pos);
+        let key = draft_key(&self.settings.endpoint, &pending.agent_id);
+        let sent_key = format!("sent:{}", draft_key(&self.settings.endpoint, &pending.id));
+        if !self.images.contains_key(&key)
+            && let Some(imgs) = self.images.remove(&sent_key)
+        {
+            self.images.insert(key.clone(), imgs);
+            self.persist_images();
+        }
+        if !self.attachments.contains_key(&key)
+            && let Some(atts) = self.attachments.remove(&sent_key)
+        {
+            self.attachments.insert(key.clone(), atts);
+            self.persist_attachments();
+        }
+        if !pending.pasted_texts.is_empty() && !self.pasted_texts.contains_key(&key) {
+            self.pasted_texts.insert(key.clone(), pending.pasted_texts);
+        }
+        if self.state.active_agent == pending.agent_id && self.composer.read(cx).value().is_empty()
+        {
+            self.composer
+                .update(cx, |s, cx| s.set_value(pending.raw_body, window, cx));
+        } else if !self.drafts.contains_key(&key) && !pending.raw_body.is_empty() {
+            self.drafts.insert(key, pending.raw_body);
+        }
+        self.local_error = error;
+    }
+    fn receive(&mut self, mut state: Snapshot, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((failed_id, error)) = state.failed_send.clone()
+            && self.state.failed_send.as_ref().map(|(id, _)| id.as_str())
+                != Some(failed_id.as_str())
+        {
+            self.rollback_optimistic_send(&failed_id, error, window, cx);
+        }
+        self.apply_optimistic_sends(&mut state);
         self.receive_sidebar_actions(&state, window, cx);
         let was_active = self.state.busy
             || !self.state.permissions.is_empty()
@@ -1364,8 +1483,10 @@ impl Desktop {
         }
         let keep_draft = self.active_draft().is_some();
         let switched = self.state.active_agent != state.active_agent;
-        let replaced = !self.state.timeline.epoch.is_empty()
-            && self.state.timeline.epoch != state.timeline.epoch;
+        let replaced = !switched
+            && !self.state.timeline.epoch.is_empty()
+            && (self.state.timeline.epoch != state.timeline.epoch
+                || self.state.timeline.reset_count != state.timeline.reset_count);
         let became_ready = !self.state.ready && state.ready;
         if self.creating && switched && !state.active_agent.is_empty() {
             self.creating = false;
@@ -1373,7 +1494,8 @@ impl Desktop {
         } else if self.creating && (!state.connected || (!state.busy && !state.error.is_empty())) {
             self.creating = false;
         }
-        if (switched || replaced) && !keep_draft {
+        let mut restored_from_cache = false;
+        if switched && !keep_draft {
             self.close_surface(window, cx);
             self.allow_collaboration = false;
             self.outline_hovered = None;
@@ -1396,32 +1518,18 @@ impl Desktop {
                 .unwrap_or_default();
             self.composer
                 .update(cx, |s, cx| s.set_value(draft, window, cx));
-            self.restore_history_view(&state, cx);
+            restored_from_cache = self.restore_history_view(&state, cx);
+        } else if replaced {
+            self.outline_hovered = None;
+            self.auto_older_key = None;
+            self.chat_search.open = false;
+            self.reset_history_view(&state, cx);
         } else if !switched && self.state.timeline.revision != state.timeline.revision {
-            let old = &self.state.timeline.entries;
-            let new = &state.timeline.entries;
-            let mut prefix = 0;
-            while prefix < old.len().min(new.len())
-                && (Arc::ptr_eq(&old[prefix], &new[prefix])
-                    || (old[prefix].seq_start == new[prefix].seq_start
-                        && old[prefix].seq_end == new[prefix].seq_end
-                        && old[prefix].item == new[prefix].item))
-            {
-                prefix += 1;
-            }
-            let mut suffix = 0;
-            while suffix < old.len().min(new.len()) - prefix {
-                let a = &old[old.len() - suffix - 1];
-                let b = &new[new.len() - suffix - 1];
-                if a.seq_start != b.seq_start || a.seq_end != b.seq_end || a.item != b.item {
-                    break;
-                }
-                suffix += 1;
-            }
-            // Splice keeps the anchor while the user is reading history. Tail
-            // follow stays on when they are already at the latest message.
-            self.list
-                .splice(prefix..old.len() - suffix, new.len() - prefix - suffix);
+            history_view::sync_list_entries(
+                &self.list,
+                &self.state.timeline.entries,
+                &state.timeline.entries,
+            );
         }
         if let Some((id, agent, body)) = &self.pending_send {
             if state.sent_message.as_deref() == Some(id) {
@@ -1440,8 +1548,8 @@ impl Desktop {
                 self.pending_send = None;
             }
         }
-        let workspace_changed = self.state.workspaces != state.workspaces;
-        let providers_changed = self.state.providers != state.providers;
+        let workspace_changed = !Arc::ptr_eq(&self.state.workspaces, &state.workspaces);
+        let providers_changed = !Arc::ptr_eq(&self.state.providers, &state.providers);
         let permissions_changed = self.state.permissions != state.permissions;
         let config_changed = {
             let old = self
@@ -1528,16 +1636,31 @@ impl Desktop {
                 self.provider_controls_requested = None;
             }
         }
-        if switched || timing_changed {
+        let active_now = transcript::is_active(&self.state);
+        let entries_len = self.state.timeline.entries.len();
+        let structural_change = switched
+            || replaced
+            || entries_len != self.last_derived_len
+            || active_now != self.last_derived_active;
+        let should_derive = structural_change
+            || (timing_changed
+                && self
+                    .last_derived_at
+                    .is_none_or(|at| at.elapsed() >= std::time::Duration::from_millis(250)));
+        if should_derive {
             let folds = chat_preferences::fold_for_display(
                 &self.state.timeline.entries,
-                transcript::is_active(&self.state),
+                active_now,
                 &self.expanded_turns,
                 self.settings.chat.display,
             );
-            if folds.hidden != self.folded_turns.hidden {
-                let count = self.state.timeline.entries.len();
-                self.list.splice(0..count, count);
+            if (!switched || restored_from_cache)
+                && !replaced
+                && folds.hidden != self.folded_turns.hidden
+            {
+                // Remeasure in place instead of splicing 0..len, which GPUI resets
+                // to item_ix = 0 whenever the scroll anchor is inside the range.
+                self.list.remeasure_items(0..entries_len);
             }
             self.folded_turns = folds;
         }
@@ -1552,19 +1675,25 @@ impl Desktop {
             self.fork_menu = None;
             self.local_error = error;
         }
-        if switched || timing_changed {
-            self.reply_timings = transcript::derive(
-                &self.state.timeline.entries,
-                transcript::is_active(&self.state),
-            );
+        if should_derive {
+            self.reply_timings = transcript::derive(&self.state.timeline.entries, active_now);
+            self.last_derived_at = Some(std::time::Instant::now());
+            self.last_derived_len = entries_len;
+            self.last_derived_active = active_now;
         }
         if self.state.ready {
+            let previous_tabs_len = self.open_tabs.len();
             self.open_tabs
                 .retain(|id| self.state.agents.iter().any(|a| text(a, "id") == id));
+            let mut tabs_changed = self.open_tabs.len() != previous_tabs_len;
             if !self.state.active_agent.is_empty()
                 && !self.open_tabs.contains(&self.state.active_agent)
             {
                 self.open_tabs.push(self.state.active_agent.clone());
+                tabs_changed = true;
+            }
+            if tabs_changed {
+                self.sync_open_tabs();
             }
         }
         if (switched || became_ready) && !self.state.active_agent.is_empty() {
@@ -1595,9 +1724,7 @@ impl Desktop {
                     .insert(workspace.into(), self.state.active_agent.clone());
             }
             self.settings.host_mut().open_tabs = self.open_tabs.clone();
-            if !self.temporary_connection {
-                let _ = self.settings.save();
-            }
+            self.save_settings_async();
         }
         if switched || config_changed {
             self.update_current_controls(window, cx);
@@ -1679,10 +1806,10 @@ impl Desktop {
         mut behavior: paseo_native_client::controller::SendBehavior,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if self.active_draft().is_some() {
             self.submit_fork_draft(window, cx);
-            return;
+            return true;
         }
         let running = self.active_draft().is_none()
             && (matches!(
@@ -1700,7 +1827,7 @@ impl Desktop {
             // Match the web client: a queued send stays in a local queue shown
             // above the composer instead of disappearing into the daemon.
             self.queue_current_input(window, cx);
-            return;
+            return true;
         }
         if !self.state.permissions.is_empty()
             && behavior == paseo_native_client::controller::SendBehavior::Queue
@@ -1711,17 +1838,16 @@ impl Desktop {
         let pasted = self.current_pasted_texts();
         let body = composer_assist::combine_with_pasted_texts(&raw_body, &pasted);
         let attachments = self.current_attachments();
+        let images = self.current_images();
         if !self.state.ready
             || self.state.busy
             || self.state.active_agent.is_empty()
-            || (body.trim().is_empty()
-                && self.current_images().is_empty()
-                && attachments.is_empty())
+            || (body.trim().is_empty() && images.is_empty() && attachments.is_empty())
             || self.images_busy()
             || !self.uploads_pending.is_empty()
             || self.pending_send.is_some()
         {
-            return;
+            return false;
         }
         if self
             .state
@@ -1731,11 +1857,11 @@ impl Desktop {
         {
             self.local_error = "请先取消归档后再发送消息。".into();
             cx.notify();
-            return;
+            return false;
         }
         let id = uuid::Uuid::new_v4().to_string();
+        let agent_id = self.state.active_agent.clone();
         self.record_sent_history(&raw_body);
-        self.pending_send = Some((id.clone(), self.state.active_agent.clone(), raw_body));
         if self.stress {
             let mut state = self.state.clone();
             let timeline = Arc::make_mut(&mut state.timeline);
@@ -1751,42 +1877,94 @@ impl Desktop {
                 }));
             timeline.revision += 1;
             state.sent_message = Some(id);
+            self.composer
+                .update(cx, |s, cx| s.set_value("", window, cx));
             self.receive(state, window, cx);
-            return;
+            self.follow_latest();
+            return true;
         }
-        if let Some(staged) = self.staged_provider_switch.clone() {
+        let command = if let Some(staged) = self.staged_provider_switch.clone() {
             let provider_options =
                 (!staged.options.is_empty()).then_some(Value::Object(staged.options));
-            self.dispatch(
-                Command::ProviderSwitch {
-                    agent_id: self.state.active_agent.clone(),
-                    provider: staged.provider,
-                    model: (!staged.model.is_empty()).then_some(staged.model),
-                    mode: (!staged.mode.is_empty()).then_some(staged.mode),
-                    thinking: (!staged.thinking.is_empty()).then_some(staged.thinking),
-                    provider_options,
-                    images: self.current_images(),
-                    attachments,
-                    text: body,
-                    message_id: id,
-                },
-                cx,
-            );
+            Command::ProviderSwitch {
+                agent_id: agent_id.clone(),
+                provider: staged.provider,
+                model: (!staged.model.is_empty()).then_some(staged.model),
+                mode: (!staged.mode.is_empty()).then_some(staged.mode),
+                thinking: (!staged.thinking.is_empty()).then_some(staged.thinking),
+                provider_options,
+                images: images.clone(),
+                attachments: attachments.clone(),
+                text: body.clone(),
+                message_id: id.clone(),
+            }
         } else {
-            self.dispatch(
-                Command::Send {
-                    images: self.current_images(),
-                    attachments,
-                    text: body,
-                    message_id: id,
-                    behavior,
-                },
-                cx,
-            );
+            Command::Send {
+                images: images.clone(),
+                attachments: attachments.clone(),
+                text: body.clone(),
+                message_id: id.clone(),
+                behavior,
+            }
+        };
+        let Some(worker) = &self.worker else {
+            self.local_error = "连接未就绪，请稍后再试".into();
+            cx.notify();
+            return false;
+        };
+        if let Err(e) = worker.commands.try_send(command) {
+            self.local_error = format!("操作未发送：{e}");
+            cx.notify();
+            return false;
         }
-        if !self.state.busy {
-            self.pending_send = None;
+        // Optimistic UI: clear composer immediately and append the user message
+        // before the upload/RPC completes, matching the original app.
+        let image_key = draft_key(&self.settings.endpoint, &agent_id);
+        self.sent_images(&image_key, &id);
+        self.sent_attachments(&image_key, &id);
+        self.pasted_texts.remove(&image_key);
+        self.drafts.remove(&image_key);
+        self.composer
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.local_error.clear();
+        let seq = self
+            .state
+            .timeline
+            .entries
+            .last()
+            .map(|e| e.seq_end + 1)
+            .unwrap_or(1);
+        let mut item = json!({
+            "type": "user_message",
+            "clientMessageId": id,
+            "messageId": id,
+            "text": body,
+        });
+        if !images.is_empty() {
+            item["images"] = json!(images.iter().map(|_| json!({})).collect::<Vec<_>>());
         }
+        let entry = Arc::new(paseo_native_protocol::TimelineEntry {
+            item,
+            seq_start: seq,
+            seq_end: seq,
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            turn_id: None,
+        });
+        self.optimistic_sends.push(OptimisticSend {
+            id,
+            agent_id,
+            raw_body,
+            pasted_texts: pasted,
+            entry: entry.clone(),
+        });
+        let old_len = self.state.timeline.entries.len();
+        let timeline = Arc::make_mut(&mut self.state.timeline);
+        timeline.entries.push(entry);
+        timeline.revision = timeline.revision.wrapping_add(1);
+        self.list.splice(old_len..old_len, 1);
+        self.follow_latest();
+        cx.notify();
+        true
     }
     fn rebuild_questions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.questions
@@ -1975,7 +2153,7 @@ impl Desktop {
                                 })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.detail_overrides.insert(toggle.clone(), !expanded);
-                                    this.list.splice(index..index + 1, 1);
+                                    this.list.remeasure_items(index..index + 1);
                                     cx.notify();
                                 })),
                         )
@@ -2026,13 +2204,18 @@ impl Desktop {
                 cached.0 = rendered_text;
             }
             content = content.child(TextView::new(&cached.1).selectable(true).scrollable(false));
-            // Maintain bounded LRU order instead of wiping the entire cache at once.
-            self.markdown_order.retain(|k| k != &text_key);
-            self.markdown_order.push_back(text_key);
-            while self.markdown_order.len() > 192 {
-                if let Some(evicted) = self.markdown_order.pop_front() {
-                    self.markdown.remove(&evicted);
-                }
+            // O(1) monotonic LRU stamp instead of scanning a VecDeque on every painted row.
+            self.markdown_clock = self.markdown_clock.wrapping_add(1);
+            self.markdown_stamps.insert(text_key, self.markdown_clock);
+            if self.markdown.len() > 192
+                && let Some(evicted) = self
+                    .markdown_stamps
+                    .iter()
+                    .min_by_key(|(_, stamp)| **stamp)
+                    .map(|(k, _)| k.clone())
+            {
+                self.markdown_stamps.remove(&evicted);
+                self.markdown.remove(&evicted);
             }
         }
         if let Some(is_current) = self.chat_search_hit(index) {

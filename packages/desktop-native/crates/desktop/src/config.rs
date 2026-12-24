@@ -152,11 +152,19 @@ impl Settings {
             .data_local_dir()
             .join("wallpapers"))
     }
+    pub fn timeline_cache_dir() -> Result<PathBuf> {
+        Ok(ProjectDirs::from("sh", "Paseo", "Paseo Native")
+            .context("AppData directory unavailable")?
+            .data_local_dir()
+            .join("timeline-cache"))
+    }
     pub fn save(&self) -> Result<()> {
         let path = Self::path()?;
         self.save_to(&path)
     }
     fn save_to(&self, path: &std::path::Path) -> Result<()> {
+        static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::fs::create_dir_all(path.parent().context("Invalid config directory")?)?;
         let temporary = path.with_extension("json.tmp");
         std::fs::write(&temporary, serde_json::to_vec_pretty(self)?)?;
