@@ -46,6 +46,8 @@ pub struct UsageSourceSummary {
     pub label: String,
     #[serde(default)]
     pub has_error: bool,
+    #[serde(default)]
+    pub error_message: String,
     pub windows: Vec<UsageWindow>,
     #[serde(default)]
     pub detail_windows: Vec<UsageWindow>,
@@ -143,18 +145,49 @@ fn parse_balances(report: &paseo_native_protocol::Value) -> Vec<UsageBalance> {
         .collect()
 }
 
+fn report_error_message(report: &paseo_native_protocol::Value) -> String {
+    match text(report, "status") {
+        "available" => String::new(),
+        "error" => text(report, "error").to_string(),
+        "unavailable" => {
+            let problem = &report["problem"];
+            let detail = text(problem, "detail");
+            if detail == "Manual refresh required" {
+                "需要手动刷新，请点击右上角「刷新额度」获取最新额度。".to_string()
+            } else if !detail.is_empty() {
+                detail.to_string()
+            } else {
+                match text(problem, "kind") {
+                    "expired" => "登录凭证已过期，请重新登录该 provider。".to_string(),
+                    "rejected" => "登录凭证被拒绝，请重新登录该 provider。".to_string(),
+                    _ => String::new(),
+                }
+            }
+        }
+        _ => String::new(),
+    }
+}
+
 fn source_from_report(id: &str, entry: &paseo_native_protocol::Value) -> UsageSourceSummary {
     let report = &entry["report"];
-    let detail_windows = parse_all_windows(report);
-    let windows = parse_windows(report);
+    let fallback = &entry["lastSuccessful"]["report"];
+    let effective =
+        if text(report, "status") != "available" && text(fallback, "status") == "available" {
+            fallback
+        } else {
+            report
+        };
+    let detail_windows = parse_all_windows(effective);
+    let windows = parse_windows(effective);
     UsageSourceSummary {
         id: id.to_string(),
         label: text(entry, "sourceLabel").to_string(),
         has_error: report["status"] != "available",
+        error_message: report_error_message(report),
         windows,
         detail_windows,
-        balances: parse_balances(report),
-        plan_label: text(report, "planLabel").to_string(),
+        balances: parse_balances(effective),
+        plan_label: text(effective, "planLabel").to_string(),
         account_label: text(&entry["account"], "label").to_string(),
     }
 }
@@ -175,34 +208,34 @@ pub async fn load_summary_force(
     load_summary_inner(rpc, stream, true).await
 }
 
-async fn load_summary_inner(
-    rpc: &crate::transport::Rpc,
+async fn collect_usage_stream(
+    request_id: &str,
     mut stream: tokio::sync::broadcast::Receiver<paseo_native_protocol::Value>,
-    force_refresh: bool,
+    timeout: std::time::Duration,
 ) -> Result<UsageSnapshot> {
-    let request_id = uuid::Uuid::new_v4().to_string();
-    let mut request = json!({
-        "type": "usage.list_reports.request",
-        "requestId": request_id,
-    });
-    if force_refresh {
-        request["forceRefresh"] = json!(true);
-    }
-    // Do not register this as a normal correlated RPC. The daemon sends one
-    // `usage.list_reports.update` for every source with the same requestId,
-    // and the transport would otherwise resolve the pending request on the
-    // first update and swallow the stream.
-    rpc.notify(request).await?;
     let mut sources: Vec<UsageSourceSummary> = Vec::new();
-    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+    tokio::time::timeout(timeout, async {
         loop {
-            tokio::select! {
-                event = stream.recv() => {
-                    let Ok(event) = event else { anyhow::bail!("连接已断开"); };
-                    if text(&event, "requestId") != request_id {
+            match stream.recv().await {
+                Ok(event) => {
+                    let kind = text(&event, "type");
+                    if kind == "native.disconnected" {
+                        anyhow::bail!("连接已断开");
+                    }
+                    // The daemon puts `requestId` inside `payload` (matching `daemon-client-core.ts`),
+                    // with a fallback to top-level `requestId` for compatibility with mock fixtures.
+                    let event_request_id = {
+                        let nested = text(&event["payload"], "requestId");
+                        if nested.is_empty() {
+                            text(&event, "requestId")
+                        } else {
+                            nested
+                        }
+                    };
+                    if event_request_id != request_id {
                         continue;
                     }
-                    match text(&event, "type") {
+                    match kind {
                         "usage.list_reports.update" => {
                             let report = &event["payload"]["report"];
                             let id = text(report, "id").to_string();
@@ -219,9 +252,19 @@ async fn load_summary_inner(
                             }
                             break;
                         }
-                        "rpc_error" => anyhow::bail!("主机不支持额度查询"),
+                        "rpc_error" => {
+                            let err = text(&event["payload"], "error");
+                            if err.is_empty() {
+                                anyhow::bail!("主机不支持额度查询");
+                            }
+                            anyhow::bail!("{err}");
+                        }
                         _ => {}
                     }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                    anyhow::bail!("连接已断开");
                 }
             }
         }
@@ -230,6 +273,29 @@ async fn load_summary_inner(
     .await
     .context("额度查询超时")??;
     Ok(UsageSnapshot { sources })
+}
+
+async fn load_summary_inner(
+    rpc: &crate::transport::Rpc,
+    stream: tokio::sync::broadcast::Receiver<paseo_native_protocol::Value>,
+    force_refresh: bool,
+) -> Result<UsageSnapshot> {
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let mut request = json!({
+        "type": "usage.list_reports.request",
+        "requestId": request_id,
+    });
+    if force_refresh {
+        request["forceRefresh"] = json!(true);
+    }
+    // Do not register this as a normal correlated RPC. The daemon sends one
+    // `usage.list_reports.update` for every source with the same requestId,
+    // and the transport would otherwise resolve the pending request on the
+    // first update and swallow the stream.
+    rpc.notify(request).await?;
+    // Match the TS client's 60s timeout so discovery + daemon's 20s per-source deadline
+    // (including Antigravity's 18s CLI probe) never race a short client timeout.
+    collect_usage_stream(&request_id, stream, std::time::Duration::from_secs(60)).await
 }
 
 /// Older hosts: one-shot provider usage list without streaming.
@@ -248,6 +314,7 @@ pub async fn load_legacy_summary(rpc: &crate::transport::Rpc) -> Result<UsageSna
                 id,
                 label: text(provider, "displayName").to_string(),
                 has_error: text(provider, "status") != "available",
+                error_message: text(provider, "error").to_string(),
                 windows,
                 detail_windows,
                 balances: parse_balances(provider),
@@ -294,6 +361,87 @@ mod tests {
         });
         let source = source_from_report("src-2", &report);
         assert!(source.has_error);
+        assert_eq!(source.error_message, "login required");
         assert!(source.windows.is_empty());
+    }
+
+    #[test]
+    fn manual_refresh_unavailable_and_last_successful_are_preserved() {
+        let manual = json!({
+            "id": "antigravity:acc",
+            "sourceLabel": "Antigravity",
+            "report": {
+                "status": "unavailable",
+                "problem": {"kind": "no_quota", "detail": "Manual refresh required"}
+            }
+        });
+        let source = source_from_report("antigravity:acc", &manual);
+        assert!(source.has_error);
+        assert!(source.error_message.contains("刷新额度"));
+
+        let cached = json!({
+            "id": "codex:acc",
+            "sourceLabel": "Codex",
+            "report": {"status": "error", "error": "rate limited"},
+            "lastSuccessful": {
+                "report": {
+                    "status": "available",
+                    "windows": [
+                        {"id": "wk", "label": "Weekly", "shortLabel": "wk", "usedPct": 42.0, "summary": true}
+                    ]
+                }
+            }
+        });
+        let source = source_from_report("codex:acc", &cached);
+        assert!(source.has_error);
+        assert_eq!(source.error_message, "rate limited");
+        assert_eq!(source.windows.len(), 1);
+        assert_eq!(source.windows[0].used_pct, Some(42.0));
+    }
+
+    #[tokio::test]
+    async fn collect_usage_stream_matches_payload_request_id_and_survives_lag() {
+        let (tx, rx) = tokio::sync::broadcast::channel(2);
+        // Overflow the tiny channel with unrelated events so rx starts lagged.
+        for i in 0..4 {
+            let _ = tx.send(json!({"type": "agent_stream", "payload": {"seq": i}}));
+        }
+        let sender = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            let _ = tx.send(json!({
+                "type": "usage.list_reports.update",
+                "payload": {
+                    "requestId": "other-req",
+                    "report": {"id": "ignored", "sourceLabel": "Ignored", "report": {"status": "available", "windows": []}}
+                }
+            }));
+            let _ = tx.send(json!({
+                "type": "usage.list_reports.update",
+                "payload": {
+                    "requestId": "req-1",
+                    "report": {
+                        "id": "antigravity:1",
+                        "sourceLabel": "Antigravity",
+                        "report": {
+                            "status": "available",
+                            "windows": [
+                                {"id": "gemini", "label": "Gemini", "shortLabel": "Gemini wk", "usedPct": 18.0, "summary": true}
+                            ]
+                        }
+                    }
+                }
+            }));
+            let _ = tx.send(json!({
+                "type": "usage.list_reports.response",
+                "payload": {"requestId": "req-1", "error": null}
+            }));
+        });
+        let snap = collect_usage_stream("req-1", rx, std::time::Duration::from_secs(2))
+            .await
+            .unwrap();
+        sender.await.unwrap();
+        assert_eq!(snap.sources.len(), 1);
+        assert_eq!(snap.sources[0].id, "antigravity:1");
+        assert_eq!(snap.sources[0].windows[0].used_pct, Some(18.0));
     }
 }

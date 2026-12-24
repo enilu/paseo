@@ -103,11 +103,28 @@ impl Desktop {
             self.local_error = format!("图片草稿保存失败：{e}");
         }
     }
+    fn image_path_referenced(&self, path: &Path) -> bool {
+        self.images
+            .values()
+            .any(|items| items.iter().any(|img| img.path == path))
+            || self.queued_messages.values().any(|items| {
+                items
+                    .iter()
+                    .any(|q| q.images.iter().any(|img| img.path == path))
+            })
+    }
+    pub(super) fn detach_images(&mut self, key: &str) {
+        if self.images.remove(key).is_some() {
+            self.persist_images();
+        }
+    }
     pub(super) fn clear_images(&mut self, key: &str) {
         if let Some(images) = self.images.remove(key) {
             if let Ok(directory) = self.image_directory() {
                 for image in images {
-                    if image.path.parent() == Some(directory.as_path()) {
+                    if image.path.parent() == Some(directory.as_path())
+                        && !self.image_path_referenced(&image.path)
+                    {
                         let _ = std::fs::remove_file(image.path);
                     }
                 }
@@ -115,42 +132,48 @@ impl Desktop {
             self.persist_images();
         }
     }
-    pub(super) fn sent_images(&mut self, key: &str, message: &str) {
-        if let Some(images) = self.images.remove(key) {
-            let sent_key = format!("sent:{}", draft_key(&self.settings.endpoint, message));
-            self.images.insert(sent_key.clone(), images);
-            // Keep recent sent previews bounded; unsent drafts are never evicted.
-            while self
+    pub(super) fn record_sent_images(&mut self, message: &str, images: Vec<ComposerImage>) {
+        if images.is_empty() {
+            return;
+        }
+        let sent_key = format!("sent:{}", draft_key(&self.settings.endpoint, message));
+        self.images.insert(sent_key.clone(), images);
+        // Keep recent sent previews bounded; unsent drafts are never evicted.
+        while self
+            .images
+            .iter()
+            .filter(|(k, _)| k.starts_with("sent:"))
+            .map(|(_, v)| v.iter().map(|i| i.size).sum::<usize>())
+            .sum::<usize>()
+            > 200 * 1024 * 1024
+            || self
+                .images
+                .keys()
+                .filter(|k| k.starts_with("sent:"))
+                .count()
+                > 100
+        {
+            let oldest = self
                 .images
                 .iter()
-                .filter(|(k, _)| k.starts_with("sent:"))
-                .map(|(_, v)| v.iter().map(|i| i.size).sum::<usize>())
-                .sum::<usize>()
-                > 200 * 1024 * 1024
-                || self
-                    .images
-                    .keys()
-                    .filter(|k| k.starts_with("sent:"))
-                    .count()
-                    > 100
-            {
-                let oldest = self
-                    .images
-                    .iter()
-                    .filter(|(k, _)| k.starts_with("sent:") && **k != sent_key)
-                    .min_by_key(|(_, v)| {
-                        v.first()
-                            .and_then(|i| std::fs::metadata(&i.path).ok())
-                            .and_then(|m| m.modified().ok())
-                    })
-                    .map(|(k, _)| k.clone());
-                if let Some(oldest) = oldest {
-                    self.clear_images(&oldest);
-                } else {
-                    break;
-                }
+                .filter(|(k, _)| k.starts_with("sent:") && **k != sent_key)
+                .min_by_key(|(_, v)| {
+                    v.first()
+                        .and_then(|i| std::fs::metadata(&i.path).ok())
+                        .and_then(|m| m.modified().ok())
+                })
+                .map(|(k, _)| k.clone());
+            if let Some(oldest) = oldest {
+                self.clear_images(&oldest);
+            } else {
+                break;
             }
-            self.persist_images();
+        }
+        self.persist_images();
+    }
+    pub(super) fn sent_images(&mut self, key: &str, message: &str) {
+        if let Some(images) = self.images.remove(key) {
+            self.record_sent_images(message, images);
         }
     }
     pub(super) fn message_images(&self, item: &Value, cx: &mut Context<Self>) -> AnyElement {
@@ -275,13 +298,25 @@ impl Desktop {
             self.local_error = format!("附件草稿保存失败：{e}");
         }
     }
+    pub(super) fn record_sent_attachments(
+        &mut self,
+        message: &str,
+        items: Vec<paseo_native_client::uploads::UploadedAttachment>,
+    ) {
+        if items.is_empty() {
+            return;
+        }
+        let sent_key = format!("sent:{}", draft_key(&self.settings.endpoint, message));
+        self.attachments.insert(sent_key, items);
+        self.persist_attachments();
+    }
     pub(super) fn sent_attachments(&mut self, key: &str, message: &str) {
         if let Some(items) = self.attachments.remove(key) {
             if !items.is_empty() {
-                let sent_key = format!("sent:{}", draft_key(&self.settings.endpoint, message));
-                self.attachments.insert(sent_key, items);
+                self.record_sent_attachments(message, items);
+            } else {
+                self.persist_attachments();
             }
-            self.persist_attachments();
         }
     }
     pub(super) fn clear_attachments(&mut self, key: &str) {
@@ -446,12 +481,15 @@ impl Desktop {
         for (idx, item) in items.into_iter().enumerate() {
             let item_id = item.id.clone();
             let send_id = item_id.clone();
+            let remove_id = item_id.clone();
             let up_id = item_id.clone();
             let down_id = item_id.clone();
             let edit_key = key.clone();
             let send_key = key.clone();
+            let remove_key = key.clone();
             let up_key = key.clone();
             let down_key = key.clone();
+            let summary = queued_item_summary(&item);
             column = column.child(
                 div()
                     .flex()
@@ -470,11 +508,7 @@ impl Desktop {
                             .text_sm()
                             .truncate()
                             .text_color(rgb(TEXT))
-                            .child(if item.text.trim().is_empty() {
-                                "[附件]".to_string()
-                            } else {
-                                item.text.clone()
-                            }),
+                            .child(summary),
                     )
                     .when(count > 1, |row| {
                         row.child(
@@ -522,6 +556,17 @@ impl Desktop {
                             .tooltip("立即发送（中断当前任务）")
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.send_queued_now(&send_key, &send_id, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("remove-queued-{remove_id}")))
+                            .icon(IconName::Close)
+                            .ghost()
+                            .small()
+                            .accessibility_label("移除排队消息")
+                            .tooltip("移除排队消息")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.remove_queued_message(&remove_key, &remove_id, cx);
                             })),
                     ),
             );
@@ -575,8 +620,38 @@ impl Desktop {
         self.persist_queue();
         cx.notify();
     }
+    pub(super) fn remove_queued_message(
+        &mut self,
+        key: &str,
+        item_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(items) = self.queued_messages.get_mut(key) else {
+            return;
+        };
+        let Some(index) = items.iter().position(|q| q.id == item_id) else {
+            return;
+        };
+        let removed = items.remove(index);
+        if items.is_empty() {
+            self.queued_messages.remove(key);
+        }
+        if let Ok(directory) = self.image_directory() {
+            for image in removed.images {
+                if image.path.parent() == Some(directory.as_path())
+                    && !self.image_path_referenced(&image.path)
+                {
+                    let _ = std::fs::remove_file(image.path);
+                }
+            }
+        }
+        self.persist_queue();
+        cx.notify();
+    }
     pub(super) fn queue_current_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.composer.read(cx).value().to_string();
+        let raw_text = self.composer.read(cx).value().to_string();
+        let pasted = self.current_pasted_texts();
+        let text = composer_assist::combine_with_pasted_texts(&raw_text, &pasted);
         let images = self.current_images();
         let attachments = self.current_attachments();
         if text.trim().is_empty() && images.is_empty() && attachments.is_empty() {
@@ -595,7 +670,9 @@ impl Desktop {
             .push(item);
         self.composer
             .update(cx, |s, cx| s.set_value("", window, cx));
-        self.clear_images(&key);
+        self.pasted_texts.remove(&key);
+        // Transfer image ownership to the queued message without deleting files on disk.
+        self.detach_images(&key);
         self.clear_attachments(&key);
         self.persist_queue();
         cx.notify();
@@ -715,10 +792,10 @@ impl Desktop {
         if !dispatched {
             // `send_with_behavior` can decline without dispatching (for
             // example after a reconnect race). Restore the queue item rather
-            // than silently dropping it.
+            // than silently dropping it or deleting its image files.
             self.composer
                 .update(cx, |s, cx| s.set_value("", window, cx));
-            self.clear_images(&target);
+            self.detach_images(&target);
             self.clear_attachments(&target);
             self.queued_messages
                 .entry(key.to_string())
@@ -733,6 +810,7 @@ impl Desktop {
                     },
                 );
         }
+        self.persist_queue();
         cx.notify();
     }
     pub(super) fn send_next_queued(&mut self, cx: &mut Context<Desktop>) {
@@ -755,27 +833,74 @@ impl Desktop {
             self.queued_messages.entry(key).or_default().insert(0, item);
             return;
         }
+        let Some(worker) = &self.worker else {
+            self.queued_messages.entry(key).or_default().insert(0, item);
+            self.local_error = "连接未就绪，请稍后再试".into();
+            self.persist_queue();
+            cx.notify();
+            return;
+        };
         let id = item.id.clone();
-        let agent = self.state.active_agent.clone();
+        let agent_id = self.state.active_agent.clone();
         let restore = item.clone();
-        self.pending_send = Some((id.clone(), agent, item.text.clone()));
-        self.dispatch(
-            Command::Send {
-                images: item.images,
-                attachments: item.attachments,
-                text: item.text,
-                message_id: id,
-                behavior: paseo_native_client::controller::SendBehavior::Queue,
-            },
-            cx,
-        );
-        if !self.state.busy {
-            self.pending_send = None;
+        let command = Command::Send {
+            images: item.images.clone(),
+            attachments: item.attachments.clone(),
+            text: item.text.clone(),
+            message_id: id.clone(),
+            behavior: paseo_native_client::controller::SendBehavior::Queue,
+        };
+        if let Err(e) = worker.commands.try_send(command) {
+            self.local_error = format!("操作未发送：{e}");
             self.queued_messages
                 .entry(key)
                 .or_default()
                 .insert(0, restore);
+            self.persist_queue();
+            cx.notify();
+            return;
         }
+        self.local_error.clear();
+        let has_images = !item.images.is_empty();
+        let image_count = item.images.len();
+        self.record_sent_images(&id, item.images);
+        self.record_sent_attachments(&id, item.attachments);
+        let seq = self
+            .state
+            .timeline
+            .entries
+            .last()
+            .map(|e| e.seq_end + 1)
+            .unwrap_or(1);
+        let mut wire_item = json!({
+            "type": "user_message",
+            "clientMessageId": id,
+            "messageId": id,
+            "text": item.text,
+        });
+        if has_images {
+            wire_item["images"] = json!((0..image_count).map(|_| json!({})).collect::<Vec<_>>());
+        }
+        let entry = Arc::new(paseo_native_protocol::TimelineEntry {
+            item: wire_item,
+            seq_start: seq,
+            seq_end: seq,
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            turn_id: None,
+        });
+        self.optimistic_sends.push(OptimisticSend {
+            id,
+            agent_id,
+            raw_body: item.text,
+            pasted_texts: Vec::new(),
+            entry: entry.clone(),
+        });
+        let old_len = self.state.timeline.entries.len();
+        let timeline = Arc::make_mut(&mut self.state.timeline);
+        timeline.entries.push(entry);
+        timeline.revision = timeline.revision.wrapping_add(1);
+        self.list.splice(old_len..old_len, 1);
+        self.follow_latest();
         self.persist_queue();
         cx.notify();
     }
@@ -927,6 +1052,7 @@ impl Desktop {
                                 });
                                 if let (Some(image), Ok(dir)) = (removed, this.image_directory())
                                     && image.path.parent() == Some(dir.as_path())
+                                    && !this.image_path_referenced(&image.path)
                                 {
                                     let _ = std::fs::remove_file(image.path);
                                 }
@@ -947,10 +1073,35 @@ impl Desktop {
     }
 }
 
+fn queued_item_summary(item: &QueuedComposerMessage) -> String {
+    let mut badges = Vec::new();
+    if !item.images.is_empty() {
+        badges.push(format!("{} 张图片", item.images.len()));
+    }
+    if !item.attachments.is_empty() {
+        badges.push(format!("{} 个附件", item.attachments.len()));
+    }
+    let text = item.text.trim();
+    if text.is_empty() {
+        if badges.is_empty() {
+            "[附件]".to_string()
+        } else {
+            format!("[{}]", badges.join(" · "))
+        }
+    } else if badges.is_empty() {
+        item.text.clone()
+    } else {
+        format!("{} · {}", item.text, badges.join(" · "))
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Source, clipboard_image_sources, image_file};
+    use super::{Source, clipboard_image_sources, image_file, queued_item_summary};
+    use crate::ui::QueuedComposerMessage;
     use gpui::{ClipboardEntry, ExternalPaths, Image, ImageFormat};
+    use paseo_native_client::images::ComposerImage;
+    use paseo_native_client::uploads::UploadedAttachment;
     use std::path::PathBuf;
 
     #[test]
@@ -994,5 +1145,47 @@ mod tests {
                 "{name} should not be an image"
             );
         }
+    }
+
+    #[test]
+    fn queued_item_summary_shows_text_and_attachment_counts() {
+        let img = ComposerImage {
+            id: "img-1".into(),
+            path: PathBuf::from("img.png"),
+            size: 128,
+        };
+        let att = UploadedAttachment {
+            id: "att-1".into(),
+            file_name: "log.txt".into(),
+            mime_type: "text/plain".into(),
+            size: 64,
+            path: "/tmp/log.txt".into(),
+        };
+        let both = QueuedComposerMessage {
+            id: "q1".into(),
+            text: "额度刷新失败".into(),
+            images: vec![img.clone()],
+            attachments: vec![att.clone()],
+        };
+        assert_eq!(
+            queued_item_summary(&both),
+            "额度刷新失败 · 1 张图片 · 1 个附件"
+        );
+
+        let only_img = QueuedComposerMessage {
+            id: "q2".into(),
+            text: "   ".into(),
+            images: vec![img],
+            attachments: Vec::new(),
+        };
+        assert_eq!(queued_item_summary(&only_img), "[1 张图片]");
+
+        let only_text = QueuedComposerMessage {
+            id: "q3".into(),
+            text: "纯文本".into(),
+            images: Vec::new(),
+            attachments: Vec::new(),
+        };
+        assert_eq!(queued_item_summary(&only_text), "纯文本");
     }
 }

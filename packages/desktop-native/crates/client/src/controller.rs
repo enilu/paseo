@@ -364,8 +364,11 @@ pub fn start(runtime: &tokio::runtime::Handle, config: ConnectionConfig) -> Work
                                     },
                                     result=usage_tasks.join_next(),if !usage_tasks.is_empty()=>{
                                         if let Some(Ok(Ok(snapshot)))=result
-                                            && session.state.usage.sources!=snapshot.sources {
+                                            && (session.state.usage.sources!=snapshot.sources
+                                                || !session.state.usage_error.is_empty())
+                                        {
                                             session.state.usage=snapshot;
+                                            session.state.usage_error.clear();
                                             updates_tx.send_replace(session.state.clone());
                                         }
                                         Ok(())

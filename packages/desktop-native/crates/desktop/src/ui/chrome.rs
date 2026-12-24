@@ -412,12 +412,26 @@ impl Desktop {
                         }),
                 );
             if source.has_error && source.detail_windows.is_empty() {
+                let message = if source.error_message.is_empty() {
+                    "额度暂时不可用，请检查 provider 登录状态。".to_string()
+                } else {
+                    source.error_message.clone()
+                };
                 card = card.child(
                     div()
                         .text_sm()
-                        .text_color(rgb(0xe5484d))
-                        .child("额度暂时不可用，请检查 provider 登录状态。"),
+                        .text_color(rgb(if source.error_message.contains("刷新额度") {
+                            MUTED
+                        } else {
+                            0xe5484d
+                        }))
+                        .child(message),
                 );
+            } else if source.has_error && !source.error_message.is_empty() {
+                card = card.child(div().text_xs().text_color(rgb(MUTED)).child(format!(
+                    "上次更新失败（显示缓存数据）：{}",
+                    source.error_message
+                )));
             }
             for window in &source.detail_windows {
                 let Some(percent) = window.used_pct else {
