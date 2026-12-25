@@ -25,6 +25,8 @@ pub struct HostSettings {
     pub open_tabs: Vec<String>,
     pub workspace_agents: HashMap<String, String>,
     pub pinned_collapsed: bool,
+    pub sidebar_group_by_status: bool,
+    pub sidebar_show_branch: bool,
     pub pinned_order: Vec<String>,
     pub project_order: Vec<String>,
     pub provider_preferences: HashMap<String, ProviderPreference>,

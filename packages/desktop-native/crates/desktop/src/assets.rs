@@ -23,7 +23,9 @@ gpui_kit::assets::icon_assets!(
         Zap,
         ListTodo,
         Workflow,
-        Settings2
+        Settings2,
+        Scissors,
+        ArrowRightLeft
     ]
 );
 

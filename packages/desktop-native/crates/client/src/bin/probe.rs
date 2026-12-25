@@ -28,6 +28,185 @@ async fn wait(
     .await
     .context("Probe timed out")?
 }
+
+async fn observe(
+    updates: &mut watch::Receiver<Snapshot>,
+    predicate: impl Fn(&Snapshot) -> bool,
+) -> Result<Snapshot> {
+    tokio::time::timeout(Duration::from_secs(35), async {
+        loop {
+            let state = updates.borrow_and_update().clone();
+            if predicate(&state) {
+                return Ok(state);
+            }
+            updates.changed().await.context("Worker stopped")?;
+        }
+    })
+    .await
+    .context("Archive verification timed out")?
+}
+
+async fn begin_archive_probe(
+    worker: &paseo_native_client::Worker,
+    updates: &mut watch::Receiver<Snapshot>,
+    id: &str,
+) -> Result<(u64, std::time::Instant)> {
+    let sequence = updates
+        .borrow()
+        .archive_results
+        .last()
+        .map_or(0, |r| r.sequence);
+    let started = std::time::Instant::now();
+    worker
+        .commands
+        .send(Command::ArchiveWorkspace(id.into()))
+        .await?;
+    let pending = observe(updates, |s| s.archiving_workspaces.contains(id)).await?;
+    ensure!(
+        pending.workspace_is_hidden(id),
+        "pending workspace still visible"
+    );
+    ensure!(!pending.busy, "archive blocked unrelated UI actions");
+    let latency = started.elapsed().as_secs_f64() * 1000.0;
+    ensure!(latency < 500.0, "optimistic archive took {latency:.1}ms");
+    println!("PASS archive hidden in {latency:.2}ms with the daemon response still pending");
+    Ok((sequence, started))
+}
+
+async fn finish_archive_probe(
+    updates: &mut watch::Receiver<Snapshot>,
+    id: &str,
+    sequence: u64,
+) -> Result<Snapshot> {
+    observe(updates, |s| {
+        s.archive_results
+            .iter()
+            .any(|r| r.workspace_id == id && r.sequence > sequence)
+    })
+    .await
+}
+
+async fn exercise_archive(
+    worker: &paseo_native_client::Worker,
+    updates: &mut watch::Receiver<Snapshot>,
+    workspace: &str,
+    failure: &str,
+    dirty_file: &str,
+    mode_file: &str,
+) -> Result<()> {
+    use paseo_native_client::ArchiveOutcome;
+    let (sequence, started) = begin_archive_probe(worker, updates, workspace).await?;
+    let other_started = std::time::Instant::now();
+    worker
+        .commands
+        .send(Command::WorkspaceTitle {
+            workspace_id: failure.into(),
+            title: "Archive failure recovery".into(),
+        })
+        .await?;
+    let responsive = observe(updates, |s| {
+        !s.busy
+            && s.workspaces
+                .iter()
+                .any(|w| text(w, "id") == failure && w["title"] == "Archive failure recovery")
+    })
+    .await?;
+    ensure!(
+        responsive.archiving_workspaces.contains(workspace),
+        "archive ended before the responsiveness check"
+    );
+    println!(
+        "PASS other workspace action acknowledged during archive in {:.2}ms",
+        other_started.elapsed().as_secs_f64() * 1000.0
+    );
+    let done = finish_archive_probe(updates, workspace, sequence).await?;
+    ensure!(
+        done.archive_results.last().unwrap().outcome == ArchiveOutcome::Archived,
+        "archive did not succeed: {}",
+        done.error
+    );
+    ensure!(
+        started.elapsed() >= Duration::from_millis(1500),
+        "fixture did not delay the daemon response"
+    );
+    println!(
+        "PASS real daemon archive completed in {:.2}ms",
+        started.elapsed().as_secs_f64() * 1000.0
+    );
+    let failure_agent = done
+        .agents
+        .iter()
+        .find(|a| text(a, "workspaceId") == failure)
+        .context("Failure fixture agent missing")?;
+    let agent = text(failure_agent, "id").to_string();
+    worker.commands.send(Command::Open(agent.clone())).await?;
+    let before = observe(updates, |s| s.active_agent == agent && !s.view_loading).await?;
+    std::fs::write(mode_file, "reject")?;
+    let (sequence, started) = begin_archive_probe(worker, updates, failure).await?;
+    let restored = finish_archive_probe(updates, failure, sequence).await?;
+    ensure!(
+        matches!(
+            restored.archive_results.last().unwrap().outcome,
+            ArchiveOutcome::Failed(_)
+        ),
+        "fixture's invalid archive target was not rejected by the daemon: {}",
+        restored.error
+    );
+    ensure!(
+        !restored.workspace_is_hidden(failure)
+            && restored.workspaces.iter().any(|w| text(w, "id") == failure),
+        "failed archive did not restore the row"
+    );
+    ensure!(
+        restored.active_agent == before.active_agent
+            && restored.timeline.epoch == before.timeline.epoch,
+        "failed archive changed the open conversation"
+    );
+    ensure!(
+        restored.ready && !restored.busy,
+        "failed archive disabled the client"
+    );
+    ensure!(
+        std::fs::read_to_string(dirty_file)? == "native archive failure fixture\n",
+        "failure fixture file changed or was deleted"
+    );
+    println!(
+        "PASS real daemon refused archive in {:.2}ms; row, active tab, history and dirty file preserved",
+        started.elapsed().as_secs_f64() * 1000.0
+    );
+    // Delete only the exact disposable marker created by this fixture, after verifying its contents.
+    std::fs::remove_file(dirty_file)?;
+    std::fs::write(mode_file, "pass")?;
+    let (sequence, started) = begin_archive_probe(worker, updates, failure).await?;
+    let retried = finish_archive_probe(updates, failure, sequence).await?;
+    ensure!(
+        retried.archive_results.last().unwrap().outcome == ArchiveOutcome::Archived,
+        "clean worktree retry failed: {}",
+        retried.error
+    );
+    println!(
+        "PASS archive retry succeeded without force in {:.2}ms",
+        started.elapsed().as_secs_f64() * 1000.0
+    );
+    Ok(())
+}
+
+fn allow_permission(request: &Value) -> Result<Value> {
+    let mut response = json!({"behavior":"allow"});
+    if text(request, "kind") == "question" {
+        let questions = request["input"]["questions"]
+            .as_array()
+            .context("Missing test questions")?;
+        let mut answers = serde_json::Map::new();
+        for question in questions {
+            answers.insert(text(question, "header").to_string(), json!("Rust"));
+        }
+        let mut input = request["input"].clone();
+        input["answers"] = Value::Object(answers);
+        response["updatedInput"] = input;
+    }
+    Ok(response)
+}
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = std::env::args().collect::<Vec<_>>();
@@ -161,6 +340,8 @@ async fn main() -> Result<()> {
     worker
         .commands
         .send(Command::Send {
+            target: None,
+            prepared_images: Vec::new(),
             images: Vec::new(),
             attachments: Vec::new(),
             text: "echo hello".into(),
@@ -170,19 +351,7 @@ async fn main() -> Result<()> {
         .await?;
     let state = wait(&mut updates, |s| !s.permissions.is_empty()).await?;
     let request = state.permissions[0].clone();
-    let mut response = json!({"behavior":"allow"});
-    if text(&request, "kind") == "question" {
-        let questions = request["input"]["questions"]
-            .as_array()
-            .context("Missing test questions")?;
-        let mut answers = serde_json::Map::new();
-        for q in questions {
-            answers.insert(text(q, "header").to_string(), json!("Rust"));
-        }
-        let mut input = request["input"].clone();
-        input["answers"] = Value::Object(answers);
-        response["updatedInput"] = input;
-    }
+    let response = allow_permission(&request)?;
     worker
         .commands
         .send(Command::Permission {
@@ -223,6 +392,22 @@ async fn main() -> Result<()> {
         "PASS create/send/permission/tool/history: {} rows",
         state.timeline.entries.len()
     );
+    if let Some(failure) = get("--archive-failure-workspace") {
+        let dirty_file =
+            get("--archive-dirty-file").context("Archive test requires the fixture's dirtyFile")?;
+        let mode_file = get("--archive-mode-file")
+            .context("Archive test requires the fixture's archiveModeFile")?;
+        exercise_archive(
+            &worker,
+            &mut updates,
+            &workspace_id,
+            &failure,
+            &dirty_file,
+            &mode_file,
+        )
+        .await?;
+        return Ok(());
+    }
     if args.iter().any(|s| s == "--fork-exercise") {
         ensure!(
             state.can_fork && state.can_fork_at_message,
@@ -241,12 +426,17 @@ async fn main() -> Result<()> {
         };
         for (new_workspace, worktree) in variants {
             worker.commands.send(Command::Open(agent.clone())).await?;
-            wait(&mut updates, |s| s.active_agent == agent && !s.busy).await?;
+            wait(&mut updates, |s| {
+                s.active_agent == agent && !s.busy && !s.view_loading
+            })
+            .await?;
             let before_count = updates.borrow().agents.len();
             let request_id = Uuid::new_v4().to_string();
+            let preparation_started = std::time::Instant::now();
             worker
                 .commands
                 .send(Command::PrepareFork {
+                    requested_at: std::time::Instant::now(),
                     request_id: request_id.clone(),
                     agent_id: agent.clone(),
                     boundary: state.timeline.end.clone(),
@@ -262,13 +452,22 @@ async fn main() -> Result<()> {
             .await?
             .prepared_fork
             .context("Prepared context missing")?;
+            println!(
+                "fork.timing {}",
+                json!({"target":if new_workspace {"workspace"} else {"tab"},"worktree":worktree,
+                "queue_ms":prepared.timing.queue_ms,"export_ms":prepared.timing.export_ms,
+                "handoff_ms":prepared.timing.completed_at.elapsed().as_secs_f64()*1000.,
+                "prepared_ms":preparation_started.elapsed().as_secs_f64()*1000.,"item_count":prepared.item_count})
+            );
             ensure!(
                 updates.borrow().agents.len() == before_count,
                 "Preparing a fork created an agent"
             );
+            let creation_started = std::time::Instant::now();
             worker
                 .commands
                 .send(Command::SubmitDraft {
+                    attachments: Vec::new(),
                     images: Vec::new(),
                     draft_id: request_id,
                     source: prepared.source,
@@ -293,6 +492,10 @@ async fn main() -> Result<()> {
                 !s.busy && s.active_agent != agent && s.agents.len() > before_count
             })
             .await?;
+            println!(
+                "fork.creation {}",
+                json!({"target":if new_workspace {"workspace"} else {"tab"},"worktree":worktree,"elapsed_ms":creation_started.elapsed().as_secs_f64()*1000.})
+            );
             let fork_agent = fork
                 .agents
                 .iter()
@@ -488,6 +691,125 @@ async fn main() -> Result<()> {
         std::fs::write(output, serde_json::to_vec(&share)?)?;
         println!("PASS encrypted share created (link saved to explicit output file)");
     }
+    if let Some(path) = get("--restart-file") {
+        for round in 1..=2 {
+            let before = updates.borrow().clone();
+            let old_epoch = before.timeline.epoch.clone();
+            let old_rows: Vec<_> = before
+                .timeline
+                .entries
+                .iter()
+                .map(|entry| entry.item.clone())
+                .collect();
+            std::fs::write(&path, Uuid::new_v4().to_string())?;
+            let started = std::time::Instant::now();
+            tokio::time::timeout(Duration::from_secs(60), async {
+                let mut disconnected=false;
+                loop {
+                    updates.changed().await.context("Reconnect worker stopped")?;
+                    let next=updates.borrow_and_update().clone();
+                    disconnected |= !next.connected;
+                    if disconnected && next.ready && !next.view_loading && next.error.is_empty() {
+                        ensure!(next.active_agent==agent,"active agent changed after daemon restart");
+                        ensure!(next.timeline.entries.len()>=old_rows.len(),"history lost after daemon restart");
+                        for row in &old_rows {
+                            ensure!(next.timeline.entries.iter().any(|entry| &entry.item==row),"history row missing after daemon restart");
+                        }
+                        println!("PASS daemon process restart {round}: same worker and agent, {} history rows, epoch refreshed={}, recovered in {:.2}s",next.timeline.entries.len(),next.timeline.epoch!=old_epoch,started.elapsed().as_secs_f64());
+                        break;
+                    }
+                }
+                Ok::<_,anyhow::Error>(())
+            }).await.context("Daemon process restart recovery timed out")??;
+            // A restarted daemon keeps old agents dormant. Sending a turn both wakes
+            // the fake provider and proves that this same client's timeline subscription recovered.
+            let assistant_count = updates
+                .borrow()
+                .timeline
+                .entries
+                .iter()
+                .filter(|entry| text(&entry.item, "type") == "assistant_message")
+                .count();
+            let recovery_message = Uuid::new_v4().to_string();
+            worker
+                .commands
+                .send(Command::Send {
+                    target: None,
+                    prepared_images: Vec::new(),
+                    images: Vec::new(),
+                    attachments: Vec::new(),
+                    text: format!("echo hello after daemon restart {round}"),
+                    message_id: recovery_message.clone(),
+                    behavior: Default::default(),
+                })
+                .await?;
+            let waiting = wait(&mut updates, |s| !s.permissions.is_empty()).await?;
+            let permission = &waiting.permissions[0];
+            worker
+                .priority
+                .send(Command::Permission {
+                    agent_id: agent.clone(),
+                    request_id: text(permission, "id").into(),
+                    response: allow_permission(permission)?,
+                })
+                .await?;
+            wait(&mut updates, |s| {
+                s.sent_message.as_deref() == Some(&recovery_message)
+                    && s.permissions.is_empty()
+                    && s.timeline
+                        .entries
+                        .iter()
+                        .filter(|entry| text(&entry.item, "type") == "assistant_message")
+                        .count()
+                        > assistant_count
+            })
+            .await?;
+            println!(
+                "PASS daemon restart {round}: send, permission, and live timeline on the original client"
+            );
+            let publisher = paseo_native_client::transport::Connection::connect(
+                &get("--endpoint").unwrap(),
+                &Uuid::new_v4().to_string(),
+                &std::env::var("PASEO_NATIVE_PASSWORD").unwrap_or_default(),
+            )
+            .await?;
+            let external_title = format!("Subscription after restart {round}");
+            let response = publisher
+                .rpc
+                .request(
+                    json!({"type":"update_agent_request","agentId":agent,"name":external_title}),
+                )
+                .await?;
+            ensure!(
+                response["payload"]["accepted"] == true,
+                "external update rejected"
+            );
+            wait(&mut updates, |s| {
+                s.agents
+                    .iter()
+                    .any(|a| text(a, "id") == agent && text(a, "title") == external_title)
+            })
+            .await?;
+            let name = format!("Recovered after restart {round}");
+            worker
+                .commands
+                .send(Command::Rename {
+                    agent_id: agent.clone(),
+                    name: name.clone(),
+                })
+                .await?;
+            wait(&mut updates, |s| {
+                !s.busy
+                    && s.agents
+                        .iter()
+                        .any(|a| text(a, "id") == agent && text(a, "title") == name)
+            })
+            .await?;
+            println!(
+                "PASS daemon restart {round}: acknowledged write and subscription update from another client"
+            );
+        }
+    }
     if let Some(path) = get("--disconnect-file") {
         std::fs::write(path, Uuid::new_v4().to_string())?;
         tokio::time::timeout(Duration::from_secs(15), async {
@@ -547,6 +869,8 @@ async fn main() -> Result<()> {
     worker
         .commands
         .send(Command::Send {
+            target: None,
+            prepared_images: Vec::new(),
             images: Vec::new(),
             attachments: Vec::new(),
             text: "echo hello".into(),

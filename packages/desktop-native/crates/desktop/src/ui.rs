@@ -26,10 +26,13 @@ use std::{
 };
 mod choices;
 mod chrome;
+mod draft_persistence;
 mod draft_state;
+mod fork_benchmark;
 mod fork_drafts_ui;
 mod forks;
 use choices::Choice;
+mod compaction;
 mod composer_action;
 mod composer_controls;
 mod composer_images;
@@ -37,6 +40,9 @@ mod conversation;
 mod density;
 mod navigation;
 mod pinned_order;
+mod provider_switch;
+mod question_model;
+mod questions_ui;
 mod sidebar;
 mod sidebar_actions;
 mod transcript;
@@ -54,6 +60,10 @@ type GroupPicker = Entity<SelectState<SearchableVec<SelectGroup<Choice>>>>;
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct QueuedComposerMessage {
     pub id: String,
+    #[serde(default)]
+    pub dispatch_unconfirmed: bool,
+    #[serde(default)]
+    pub prepared_images: Vec<paseo_native_client::uploads::UploadedAttachment>,
     pub text: String,
     pub images: Vec<paseo_native_client::images::ComposerImage>,
     pub attachments: Vec<paseo_native_client::uploads::UploadedAttachment>,
@@ -75,14 +85,12 @@ pub(super) struct HoverSummaryCard {
     pub branch: String,
     pub detail: String,
 }
-struct Question {
-    data: Value,
-    selected: HashSet<usize>,
-    other: Entity<InputState>,
-}
 struct QuestionForm {
     id: String,
-    questions: Vec<Question>,
+    agent_id: String,
+    model: question_model::Model,
+    inputs: Vec<Entity<InputState>>,
+    _subscriptions: Vec<Subscription>,
 }
 struct OptimisticSend {
     id: String,
@@ -90,7 +98,6 @@ struct OptimisticSend {
     raw_body: String,
     pasted_texts: Vec<composer_assist::PastedText>,
     entry: Arc<paseo_native_protocol::TimelineEntry>,
-    from_queue: bool,
 }
 pub struct Desktop {
     runtime: Arc<tokio::runtime::Runtime>,
@@ -117,6 +124,7 @@ pub struct Desktop {
     detail_overrides: HashMap<String, bool>,
     expanded_turns: HashSet<String>,
     folded_turns: chat_preferences::FoldedTurns,
+    compactions: compaction::Rows,
     outline_requested: Option<(String, String, u64)>,
     outline_jump: Option<(String, u64)>,
     outline_viewport_start: usize,
@@ -132,6 +140,9 @@ pub struct Desktop {
     closed_tabs: Vec<String>,
     auto_older_key: Option<(String, u64)>,
     chat_search: chat_search::ChatSearchState,
+    queue_ready: std::collections::HashSet<String>,
+    queue_flight: Option<(String, String)>,
+    queue_preparing: Option<(String, String, String, String)>,
     chat_search_input: Entity<InputState>,
     markdown_stamps: HashMap<String, u64>,
     markdown_clock: u64,
@@ -149,6 +160,8 @@ pub struct Desktop {
     completion_dismissed: Option<composer_assist::CompletionTrigger>,
     pending_fork: Option<fork_drafts_ui::PendingFork>,
     fork_drafts: Vec<draft_state::ForkDraft>,
+    fork_writer: Option<draft_persistence::Writer>,
+    fork_test_root: Option<PathBuf>,
     active_fork_draft: Option<String>,
     draft_submitting: Option<String>,
     draft_restore_pending: bool,
@@ -174,7 +187,7 @@ pub struct Desktop {
     project_drag_bounds: Option<Bounds<Pixels>>,
     project_scroll_task: Option<Task<()>>,
     sidebar_archive_target: Option<Value>,
-    sidebar_archive_pending: bool,
+    archive_result_sequence: u64,
     active_dialog: Option<(DialogId, DialogKind)>,
     creating: bool,
     notice: String,
@@ -271,6 +284,14 @@ impl Desktop {
             .cloned();
         if let Some(endpoint) = &temporary_endpoint {
             settings.endpoint = endpoint.clone();
+        }
+        let fork_test_root = fork_benchmark::root(&args, temporary_endpoint.as_deref());
+        if fork_test_root.is_some() {
+            settings = Settings {
+                endpoint: temporary_endpoint.clone().unwrap(),
+                ..Settings::default()
+            };
+            error.clear();
         }
         let password = match if preview {
             Ok(String::new())
@@ -692,7 +713,7 @@ impl Desktop {
             project_drag_bounds: None,
             project_scroll_task: None,
             sidebar_archive_target: None,
-            sidebar_archive_pending: false,
+            archive_result_sequence: 0,
             project_path,
             project_access,
             adding_project: false,
@@ -700,6 +721,8 @@ impl Desktop {
             sidebar_visible: true,
             sidebar_resizing: false,
             pending_fork: None,
+            fork_writer: None,
+            fork_test_root,
             fork_drafts: if preview || temporary_endpoint.is_some() {
                 Vec::new()
             } else {
@@ -732,6 +755,7 @@ impl Desktop {
             detail_overrides: HashMap::new(),
             expanded_turns: HashSet::new(),
             folded_turns: Default::default(),
+            compactions: Default::default(),
             outline_requested: None,
             outline_jump: None,
             outline_viewport_start: usize::MAX,
@@ -763,6 +787,9 @@ impl Desktop {
             closed_tabs: Vec::new(),
             auto_older_key: None,
             chat_search: chat_search::ChatSearchState::default(),
+            queue_ready: Default::default(),
+            queue_flight: None,
+            queue_preparing: None,
             chat_search_input,
             pasted_texts: HashMap::new(),
             pasted_preview: None,
@@ -834,6 +861,7 @@ impl Desktop {
             this.connect(window, cx);
         } // Offline UI benchmark, no daemon involved.
         this.notification_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let mut was_active = false;
             let mut last_heartbeat = std::time::Instant::now()
                 .checked_sub(std::time::Duration::from_secs(10))
                 .unwrap_or_else(std::time::Instant::now);
@@ -842,6 +870,17 @@ impl Desktop {
                     .timer(std::time::Duration::from_millis(250))
                     .await;
                 let activated = crate::notify::take_activated_agents();
+                let _ = this.update_in(cx, |this, window, _cx| {
+                    this.poll_fork_persistence(_cx);
+                    let active = window.is_window_active();
+                    if active
+                        && !was_active
+                        && let Some(worker) = &this.worker
+                    {
+                        worker.ensure_connected();
+                    }
+                    was_active = active;
+                });
                 if !activated.is_empty() {
                     let _ = this.update_in(cx, |this, window, cx| {
                         for agent_id in activated {
@@ -877,6 +916,7 @@ impl Desktop {
                 }
             }
         }));
+        this.start_fork_benchmark(window, cx);
         this
     }
     fn apply_window_background(&self, window: &mut Window) {
@@ -1181,6 +1221,7 @@ impl Desktop {
                 | Command::ListCommands { .. }
                 | Command::ListFiles { .. }
                 | Command::ClientHeartbeat { .. }
+                | Command::PrepareFork { .. }
         );
         if let Command::Open(id) = command {
             if !self.state.ready || self.state.busy {
@@ -1237,7 +1278,7 @@ impl Desktop {
         self.project_scroll_task = None;
         self.sidebar_scroll = UniformListScrollHandle::default();
         self.sidebar_archive_target = None;
-        self.sidebar_archive_pending = false;
+        self.archive_result_sequence = 0;
         self.fork_menu = None;
         self.fork_prepare_task = None;
         self.history_views.clear();
@@ -1302,6 +1343,10 @@ impl Desktop {
         self.worker = None;
         self.pending_send = None;
         self.optimistic_sends.clear();
+        self.queue_ready.clear();
+        self.queue_flight = None;
+        self.queue_preparing = None;
+        self.chat_search = Default::default();
         self.stress = false;
         self.state = Snapshot::default();
         self.local_error.clear();
@@ -1325,7 +1370,26 @@ impl Desktop {
         let mut updates = worker.updates.clone();
         let generation = self.connection_generation;
         self.observer = Some(cx.spawn_in(window, async move |this, cx| {
-            while updates.changed().await.is_ok() {
+            loop {
+                if updates.changed().await.is_err() {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        if generation == this.connection_generation {
+                            let mut state = this.state.clone();
+                            state.connected = false;
+                            state.ready = false;
+                            state.busy = false;
+                            state.share_busy = false;
+                            state.view_loading = false;
+                            state.providers_loading = false;
+                            state.status = "连接已停止，请检查错误后重新连接。".into();
+                            if state.error.is_empty() {
+                                state.error = "连接任务已结束，请重新连接。".into();
+                            }
+                            this.receive(state, window, cx);
+                        }
+                    });
+                    break;
+                }
                 let state = updates.borrow_and_update().clone();
                 if this
                     .update_in(cx, |this, window, cx| {
@@ -1386,28 +1450,6 @@ impl Desktop {
         let pending = self.optimistic_sends.remove(pos);
         let key = draft_key(&self.settings.endpoint, &pending.agent_id);
         let sent_key = format!("sent:{}", draft_key(&self.settings.endpoint, &pending.id));
-        if pending.from_queue {
-            let images = self.images.remove(&sent_key).unwrap_or_default();
-            if !images.is_empty() {
-                self.persist_images();
-            }
-            let attachments = self.attachments.remove(&sent_key).unwrap_or_default();
-            if !attachments.is_empty() {
-                self.persist_attachments();
-            }
-            self.queued_messages.entry(key).or_default().insert(
-                0,
-                QueuedComposerMessage {
-                    id: pending.id,
-                    text: pending.raw_body,
-                    images,
-                    attachments,
-                },
-            );
-            self.persist_queue();
-            self.local_error = error;
-            return;
-        }
         if !self.images.contains_key(&key)
             && let Some(imgs) = self.images.remove(&sent_key)
         {
@@ -1441,18 +1483,7 @@ impl Desktop {
         }
         self.apply_optimistic_sends(&mut state);
         self.receive_sidebar_actions(&state, window, cx);
-        let was_active = self.state.busy
-            || !self.state.permissions.is_empty()
-            || matches!(
-                text(&self.current_agent(), "status"),
-                "running" | "initializing"
-            );
-        let is_active = state.busy
-            || !state.permissions.is_empty()
-            || state.agents.iter().any(|agent| {
-                text(agent, "id") == state.active_agent
-                    && matches!(text(agent, "status"), "running" | "initializing")
-            });
+        self.track_queue_updates(&state);
         if self.adding_project
             && !state.busy
             && (!state.connected
@@ -1480,6 +1511,7 @@ impl Desktop {
             if let Some(d) = self.fork_drafts.iter().find(|d| d.id == id) {
                 let message = d.message_id.clone();
                 self.sent_images(&draft_key(&self.settings.endpoint, &id), &message);
+                self.sent_attachments(&draft_key(&self.settings.endpoint, &id), &message);
             }
             self.fork_drafts.retain(|d| d.id != id);
             if self.active_fork_draft.as_ref() == Some(&id) {
@@ -1529,7 +1561,7 @@ impl Desktop {
             self.auto_older_key = None;
             self.recall_index = None;
             self.recall_draft.clear();
-            self.chat_search.open = false;
+            self.chat_search = Default::default();
             if !editor_was_draft && !self.draft_restore_pending {
                 self.stash_draft(cx);
             }
@@ -1545,7 +1577,7 @@ impl Desktop {
         } else if replaced {
             self.outline_hovered = None;
             self.auto_older_key = None;
-            self.chat_search.open = false;
+            self.chat_search = Default::default();
             self.reset_history_view(&state, cx);
         } else if !switched && self.state.timeline.revision != state.timeline.revision {
             history_view::sync_list_entries(
@@ -1648,9 +1680,8 @@ impl Desktop {
             self.provider_controls_requested = None;
         }
         self.state = state;
-        if !switched && self.active_draft().is_none() && was_active && !is_active {
-            self.send_next_queued(cx);
-        }
+        self.finish_queue_preparation(cx);
+        self.send_next_queued(cx);
         if let Some(staged) = &self.staged_provider_switch {
             let current_agent = self.current_agent();
             let provider = text(&current_agent, "provider");
@@ -1661,8 +1692,20 @@ impl Desktop {
         }
         let active_now = transcript::is_active(&self.state);
         let entries_len = self.state.timeline.entries.len();
+        // Compaction transitions must update immediately, even when the timing
+        // footer derivation below is throttled during a streaming response.
+        let mut compaction_changed = false;
+        if switched || replaced || timing_changed {
+            let rows = compaction::derive(&self.state.timeline.entries);
+            compaction_changed = rows != self.compactions;
+            if compaction_changed && (!switched || restored_from_cache) && !replaced {
+                self.list.remeasure_items(0..entries_len);
+            }
+            self.compactions = rows;
+        }
         let structural_change = switched
             || replaced
+            || compaction_changed
             || entries_len != self.last_derived_len
             || active_now != self.last_derived_active;
         let should_derive = structural_change
@@ -1671,12 +1714,13 @@ impl Desktop {
                     .last_derived_at
                     .is_none_or(|at| at.elapsed() >= std::time::Duration::from_millis(250)));
         if should_derive {
-            let folds = chat_preferences::fold_for_display(
+            let mut folds = chat_preferences::fold_for_display(
                 &self.state.timeline.entries,
                 active_now,
                 &self.expanded_turns,
                 self.settings.chat.display,
             );
+            folds.hidden.extend(&self.compactions.hidden);
             if (!switched || restored_from_cache)
                 && !replaced
                 && folds.hidden != self.folded_turns.hidden
@@ -1785,7 +1829,8 @@ impl Desktop {
             self.update_models(window, cx);
             self.update_current_controls(window, cx);
         }
-        if permissions_changed {
+        self.advance_chat_search(cx);
+        if permissions_changed || switched {
             self.rebuild_questions(window, cx);
         }
         if self.active_dialog.is_some() {
@@ -1923,6 +1968,8 @@ impl Desktop {
             }
         } else {
             Command::Send {
+                target: None,
+                prepared_images: Vec::new(),
                 images: images.clone(),
                 attachments: attachments.clone(),
                 text: body.clone(),
@@ -1979,7 +2026,6 @@ impl Desktop {
             raw_body,
             pasted_texts: pasted,
             entry: entry.clone(),
-            from_queue: false,
         });
         let old_len = self.state.timeline.entries.len();
         let timeline = Arc::make_mut(&mut self.state.timeline);
@@ -1989,33 +2035,6 @@ impl Desktop {
         self.follow_latest();
         cx.notify();
         true
-    }
-    fn rebuild_questions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.questions
-            .retain(|f| self.state.permissions.iter().any(|p| text(p, "id") == f.id));
-        self.responding
-            .retain(|id| self.state.permissions.iter().any(|p| text(p, "id") == id));
-        for request in &self.state.permissions {
-            if text(request, "kind") != "question"
-                || self.questions.iter().any(|f| f.id == text(request, "id"))
-            {
-                continue;
-            }
-            let mut form = QuestionForm {
-                id: text(request, "id").to_string(),
-                questions: Vec::new(),
-            };
-            if let Some(questions) = paseo_native_protocol::questions(&request["input"]) {
-                for q in questions {
-                    form.questions.push(Question {
-                        data: q.clone(),
-                        selected: HashSet::new(),
-                        other: cx.new(|cx| InputState::new(window, cx).placeholder("补充回答")),
-                    });
-                }
-            }
-            self.questions.push(form);
-        }
     }
     fn respond(&mut self, request: &Value, action: Value, cx: &mut Context<Self>) {
         let id = text(request, "id").to_string();
@@ -2035,40 +2054,6 @@ impl Desktop {
             self.responding.remove(&id);
         }
     }
-    fn submit_questions(&mut self, request: &Value, cx: &mut Context<Self>) {
-        let Some(form) = self.questions.iter().find(|f| f.id == text(request, "id")) else {
-            return;
-        };
-        if form.questions.is_empty() {
-            self.local_error = "不支持的问题格式，请拒绝或使用其他客户端处理。".into();
-            cx.notify();
-            return;
-        }
-        let mut selections = Vec::new();
-        let mut texts = Vec::new();
-        let mut questions = Vec::new();
-        for q in &form.questions {
-            questions.push(q.data.clone());
-            selections.push(q.selected.iter().copied().collect());
-            texts.push(q.other.read(cx).value().to_string());
-        }
-        let answers = match paseo_native_protocol::question_answers(&questions, &selections, &texts)
-        {
-            Ok(v) => v,
-            Err(error) => {
-                self.local_error = error;
-                cx.notify();
-                return;
-            }
-        };
-        let mut input = request["input"].clone();
-        input["answers"] = answers;
-        self.respond(
-            request,
-            json!({"behavior":"allow","updatedInput":input}),
-            cx,
-        );
-    }
     fn row(&mut self, index: usize, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.folded_turns.hidden.contains(&index) {
             return div().h_0().into_any_element();
@@ -2078,6 +2063,14 @@ impl Desktop {
         };
         let key = entry.key();
         let kind = text(&entry.item, "type");
+        if let Some(marker) = self.provider_switch_marker(index, key.clone(), &entry.item, cx) {
+            return marker;
+        }
+        if kind == "compaction"
+            && let Some(marker) = self.compactions.render(index, key.clone())
+        {
+            return marker;
+        }
         if kind == "tool_call"
             && self.folded_turns.summaries.contains_key(&index)
             && !self.expanded_turns.contains(&key)
@@ -2295,6 +2288,9 @@ impl Desktop {
             .into_any_element()
     }
     fn permission_card(&mut self, request: Value, cx: &mut Context<Self>) -> AnyElement {
+        if text(&request, "kind") == "question" {
+            return self.question_card(request, cx);
+        }
         let id = text(&request, "id").to_string();
         let disabled = self.responding.contains(&id) || !self.state.ready;
         let command = text(&request["input"], "command");
@@ -2329,69 +2325,7 @@ impl Desktop {
                     .text_color(rgb(MUTED))
                     .child(text(&request, "description").to_string()),
             );
-        if text(&request, "kind") == "question" {
-            if let Some(form_index) = self.questions.iter().position(|f| f.id == id) {
-                for (qi, q) in self.questions[form_index].questions.iter().enumerate() {
-                    card = card.child(div().mt_2().child(text(&q.data, "question").to_string()));
-                    let mut options = div().flex().flex_wrap().gap_2().mt_2();
-                    for (oi, option) in q.data["options"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .enumerate()
-                    {
-                        let label = format!(
-                            "{} {}",
-                            if q.selected.contains(&oi) {
-                                "✓"
-                            } else {
-                                "○"
-                            },
-                            text(option, "label")
-                        );
-                        let form_id = id.clone();
-                        options = options.child(
-                            Button::new(SharedString::from(format!("{id}-{qi}-{oi}")))
-                                .label(label)
-                                .disabled(disabled)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let Some(q) = this
-                                        .questions
-                                        .iter_mut()
-                                        .find(|f| f.id == form_id)
-                                        .and_then(|f| f.questions.get_mut(qi))
-                                    else {
-                                        return;
-                                    };
-                                    if q.selected.contains(&oi) {
-                                        q.selected.remove(&oi);
-                                    } else {
-                                        if q.data["multiSelect"] != true {
-                                            q.selected.clear();
-                                        }
-                                        q.selected.insert(oi);
-                                    }
-                                    cx.notify();
-                                })),
-                        );
-                    }
-                    card = card.child(options);
-                    if q.data["allowOther"] == true
-                        || q.data["options"].as_array().is_none_or(Vec::is_empty)
-                    {
-                        card = card.child(Input::new(&q.other).disabled(disabled));
-                    }
-                }
-            }
-            let r = request.clone();
-            card = card.child(
-                Button::new(SharedString::from(format!("submit-{id}")))
-                    .label("提交回答")
-                    .primary()
-                    .disabled(disabled)
-                    .on_click(cx.listener(move |this, _, _, cx| this.submit_questions(&r, cx))),
-            );
-        } else {
+        {
             if !command.is_empty() {
                 card = card.child(
                     div()
@@ -2537,6 +2471,7 @@ impl Desktop {
         }
         timeline.revision = 1;
         self.state.timeline = Arc::new(timeline);
+        self.compactions = Default::default();
         self.state.active_agent = "offline-stress".into();
         self.list.reset(10000);
         self.follow_latest();

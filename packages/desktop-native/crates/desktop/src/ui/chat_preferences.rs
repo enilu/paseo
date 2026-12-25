@@ -194,6 +194,7 @@ impl Desktop {
             &self.expanded_turns,
             self.settings.chat.display,
         );
+        self.folded_turns.hidden.extend(&self.compactions.hidden);
         let count = self.state.timeline.entries.len();
         self.list.remeasure_items(0..count);
         cx.notify();

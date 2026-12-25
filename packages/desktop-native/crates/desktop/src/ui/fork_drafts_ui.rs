@@ -10,6 +10,7 @@ pub(super) struct PendingFork {
     endpoint: String,
     new_workspace: bool,
     caption: String,
+    started_at: std::time::Instant,
 }
 impl Desktop {
     pub(super) fn active_draft(&self) -> Option<&ForkDraft> {
@@ -26,12 +27,61 @@ impl Desktop {
             .find(|d| d.id == id && &d.endpoint == endpoint)
     }
     pub(super) fn persist_fork_drafts(&mut self) {
-        if !self.temporary_connection
-            && !self.stress
-            && let Err(e) = draft_state::save(&self.fork_drafts)
-        {
-            self.local_error = format!("分叉草稿保存失败：{e}");
+        if (self.temporary_connection && self.fork_test_root.is_none()) || self.stress {
+            return;
         }
+        if self.fork_writer.is_none() {
+            let path = self
+                .fork_test_root
+                .as_ref()
+                .map(|root| Ok(root.join("drafts.json")))
+                .unwrap_or_else(Settings::drafts_path);
+            let result = path.and_then(|p| {
+                Ok(draft_persistence::Writer::new(
+                    p.with_file_name("fork-drafts.json"),
+                )?)
+            });
+            match result {
+                Ok(writer) => self.fork_writer = Some(writer),
+                Err(error) => {
+                    self.local_error = format!("分叉草稿保存失败：{error}");
+                    return;
+                }
+            }
+        }
+        self.fork_writer.as_mut().unwrap().queue(&self.fork_drafts);
+    }
+    pub(super) fn poll_fork_persistence(&mut self, cx: &mut Context<Self>) {
+        let Some(writer) = self.fork_writer.as_mut() else {
+            return;
+        };
+        let Some(outcome) = writer.take_outcome() else {
+            return;
+        };
+        match outcome.result {
+            Ok((bytes, serialize_ms, write_ms)) => {
+                tracing::info!(
+                    revision = outcome.revision,
+                    bytes,
+                    serialize_ms,
+                    write_ms,
+                    "fork.persist"
+                );
+                if outcome.revision == writer.revision
+                    && self.local_error.starts_with("分叉草稿保存失败：")
+                {
+                    self.local_error.clear();
+                }
+            }
+            Err(error) => {
+                tracing::warn!(revision=outcome.revision, %error, "fork.persist.failed");
+                if outcome.revision == writer.revision {
+                    self.local_error =
+                        format!("分叉草稿保存失败：{error}；草稿仍保留在当前界面，修改后会重试。");
+                }
+            }
+        }
+        cx.notify();
     }
     pub(super) fn stash_fork_editor(&mut self, cx: &App) {
         let prompt = self.composer.read(cx).value().to_string();
@@ -183,6 +233,7 @@ impl Desktop {
         .to_string();
         let request_id = uuid::Uuid::new_v4().to_string();
         self.pending_fork = Some(PendingFork {
+            started_at: std::time::Instant::now(),
             request_id: request_id.clone(),
             endpoint: self.settings.endpoint.clone(),
             new_workspace,
@@ -211,6 +262,11 @@ impl Desktop {
                 workspace,
                 attachment,
                 item_count: entries.len() as u64,
+                timing: paseo_native_client::forking::ForkTiming {
+                    queue_ms: 0.,
+                    export_ms: 450.,
+                    completed_at: std::time::Instant::now(),
+                },
             };
             self.fork_prepare_task = Some(cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor()
@@ -223,6 +279,7 @@ impl Desktop {
         } else {
             self.dispatch(
                 Command::PrepareFork {
+                    requested_at: std::time::Instant::now(),
                     request_id,
                     agent_id: text(&source, "id").into(),
                     boundary,
@@ -248,6 +305,10 @@ impl Desktop {
             return;
         };
         self.pending_fork = None;
+        let received_at = std::time::Instant::now();
+        let timing = prepared.timing.clone();
+        let should_select = self.state.active_agent == text(&prepared.source, "id")
+            && self.active_fork_draft.is_none();
         if !pending.new_workspace && text(&prepared.workspace, "id").is_empty() {
             self.local_error = "源工作区不可用，不能在其中打开新标签页。".into();
             cx.notify();
@@ -265,7 +326,35 @@ impl Desktop {
         let id = draft.id.clone();
         self.fork_drafts.push(draft);
         self.fork_menu = None;
-        self.select_fork_draft(id, window, cx);
+        if should_select {
+            self.select_fork_draft(id, window, cx);
+        } else {
+            self.persist_fork_drafts();
+            self.notice = "分叉草稿已准备好，可在标签栏打开。".into();
+            cx.notify();
+        }
+        let target = if pending.new_workspace {
+            "workspace"
+        } else {
+            "tab"
+        };
+        let request_id = pending.request_id;
+        let ui_ms = received_at.elapsed().as_secs_f64() * 1000.;
+        let handoff_ms = received_at
+            .duration_since(timing.completed_at)
+            .as_secs_f64()
+            * 1000.;
+        tracing::info!(%request_id, target, queue_ms=timing.queue_ms, export_ms=timing.export_ms, handoff_ms, ui_ms,
+            ready_ms=pending.started_at.elapsed().as_secs_f64()*1000., "fork.ready");
+        if should_select {
+            // The second callback runs after a frame containing the draft has
+            // had an opportunity to draw; keep this separate from UI preparation.
+            window.on_next_frame(move |window, _| {
+                window.on_next_frame(move |_, _| {
+                    tracing::info!(%request_id, target, frame_ms=pending.started_at.elapsed().as_secs_f64()*1000., "fork.frame");
+                });
+            });
+        }
     }
     pub(super) fn new_workspace_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut source = self.current_agent();
@@ -377,7 +466,11 @@ impl Desktop {
         let Some(d) = self.active_draft().cloned() else {
             return;
         };
-        if !d.ready_to_send(!self.current_images().is_empty()) || self.images_busy() {
+        if !d.ready_to_send(
+            !self.current_images().is_empty() || !self.current_attachments().is_empty(),
+        ) || self.images_busy()
+            || self.attachments_uploading()
+        {
             self.local_error = "请填写主机目录、选择 Provider 并输入任务。".into();
             cx.notify();
             return;
@@ -429,12 +522,13 @@ impl Desktop {
         } else {
             self.dispatch(
                 Command::SubmitDraft {
+                    attachments: self.current_attachments(),
                     images: self.current_images(),
                     draft_id: d.id,
                     request: Box::new(request),
                     source: d.setup,
                     workspace,
-                    attachment: d.attachment,
+                    attachment: d.attachment.map(|value| (*value).clone()),
                 },
                 cx,
             );
@@ -510,14 +604,26 @@ impl Desktop {
                                     .ghost()
                                     .w_full()
                                     .justify_start()
-                                    .child(sidebar::nav_label(
-                                        Icon::new(if selected {
-                                            gpui_kit::assets::IconName::LoaderCircle
-                                        } else {
-                                            gpui_kit::assets::IconName::Split
-                                        }),
-                                        if selected { "正在准备…" } else { label },
-                                    ))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(if selected {
+                                                gpui_kit::component::spinner::Spinner::new()
+                                                    .with_size(px(14.))
+                                                    .into_any_element()
+                                            } else {
+                                                Icon::new(gpui_kit::assets::IconName::Split)
+                                                    .size(px(14.))
+                                                    .into_any_element()
+                                            })
+                                            .child(if selected {
+                                                "正在准备…"
+                                            } else {
+                                                label
+                                            }),
+                                    )
                                     .accessibility_label(label)
                                     .disabled(pending)
                                     .on_click(cx.listener(move |this, _, window, cx| {

@@ -1,4 +1,5 @@
 use super::*;
+use paseo_native_client::controller::queue_agent_busy;
 use paseo_native_client::images::{
     ComposerImage, MAX_IMAGES, import_image, read_bounded, validate_batch,
 };
@@ -489,7 +490,21 @@ impl Desktop {
             let remove_key = key.clone();
             let up_key = key.clone();
             let down_key = key.clone();
-            let summary = queued_item_summary(&item);
+            let sending = self
+                .queue_flight
+                .as_ref()
+                .is_some_and(|(target, id)| target == &key && id == &item.id)
+                || self
+                    .queue_preparing
+                    .as_ref()
+                    .is_some_and(|(_, target, id, _)| target == &key && id == &item.id);
+            let summary = if sending {
+                format!("正在发送 · {}", queued_item_summary(&item))
+            } else if item.dispatch_unconfirmed {
+                format!("发送未确认 · {}", queued_item_summary(&item))
+            } else {
+                queued_item_summary(&item)
+            };
             column = column.child(
                 div()
                     .flex()
@@ -518,7 +533,7 @@ impl Desktop {
                                 .small()
                                 .size(px(24.))
                                 .tooltip("上移")
-                                .disabled(idx == 0)
+                                .disabled(sending || idx == 0)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.move_queued_message(&up_key, &up_id, true, cx);
                                 })),
@@ -530,7 +545,7 @@ impl Desktop {
                                 .small()
                                 .size(px(24.))
                                 .tooltip("下移")
-                                .disabled(idx + 1 >= count)
+                                .disabled(sending || idx + 1 >= count)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.move_queued_message(&down_key, &down_id, false, cx);
                                 })),
@@ -543,6 +558,7 @@ impl Desktop {
                             .small()
                             .accessibility_label("编辑排队消息")
                             .tooltip("编辑排队消息")
+                            .disabled(sending)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.edit_queued_message(&edit_key, &item_id, window, cx);
                             })),
@@ -552,10 +568,23 @@ impl Desktop {
                             .icon(gpui_kit::assets::IconName::ArrowUp)
                             .ghost()
                             .small()
-                            .accessibility_label("立即发送，中断当前任务")
-                            .tooltip("立即发送（中断当前任务）")
+                            .tooltip(if item.dispatch_unconfirmed {
+                                "重试排队发送"
+                            } else {
+                                "立即发送（中断当前任务）"
+                            })
+                            .accessibility_label(if item.dispatch_unconfirmed {
+                                "重试排队发送"
+                            } else {
+                                "立即发送，中断当前任务"
+                            })
+                            .disabled(sending)
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.send_queued_now(&send_key, &send_id, window, cx);
+                                if item.dispatch_unconfirmed {
+                                    this.retry_queued_message(&send_key, &send_id, cx);
+                                } else {
+                                    this.send_queued_now(&send_key, &send_id, window, cx);
+                                }
                             })),
                     )
                     .child(
@@ -565,6 +594,7 @@ impl Desktop {
                             .small()
                             .accessibility_label("移除排队消息")
                             .tooltip("移除排队消息")
+                            .disabled(sending)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.remove_queued_message(&remove_key, &remove_id, cx);
                             })),
@@ -573,9 +603,9 @@ impl Desktop {
         }
         column.into_any_element()
     }
-    pub(super) fn persist_queue(&mut self) {
+    pub(super) fn persist_queue(&mut self) -> bool {
         if self.temporary_connection || self.stress {
-            return;
+            return true;
         }
         let result = (|| -> anyhow::Result<()> {
             let path = Settings::drafts_path()?.with_file_name("queue-drafts.json");
@@ -590,7 +620,9 @@ impl Desktop {
         })();
         if let Err(e) = result {
             tracing::warn!(%e, "无法保存排队消息");
+            return false;
         }
+        true
     }
     pub(super) fn move_queued_message(
         &mut self,
@@ -660,6 +692,8 @@ impl Desktop {
         let key = self.image_key();
         let item = QueuedComposerMessage {
             id: uuid::Uuid::new_v4().to_string(),
+            dispatch_unconfirmed: false,
+            prepared_images: Vec::new(),
             text,
             images,
             attachments,
@@ -813,6 +847,8 @@ impl Desktop {
                     0,
                     QueuedComposerMessage {
                         id: item_id.to_string(),
+                        dispatch_unconfirmed: false,
+                        prepared_images: Vec::new(),
                         text,
                         images,
                         attachments,
@@ -822,100 +858,204 @@ impl Desktop {
         self.persist_queue();
         cx.notify();
     }
+    pub(super) fn track_queue_updates(&mut self, state: &Snapshot) {
+        if let Some((key, id)) = self.queue_flight.clone() {
+            let result = state
+                .queued_send_result
+                .as_ref()
+                .filter(|(message, _)| *message == id);
+            if result.is_some_and(|(_, accepted)| *accepted) {
+                if let Some(items) = self.queued_messages.get_mut(&key)
+                    && let Some(index) = items.iter().position(|item| item.id == id)
+                {
+                    let item = items.remove(index);
+                    if items.is_empty() {
+                        self.queued_messages.remove(&key);
+                    }
+                    self.record_sent_images(&id, item.images);
+                    self.record_sent_attachments(&id, item.attachments);
+                    self.persist_queue();
+                }
+                self.queue_flight = None;
+            } else if !state.connected || result.is_some() {
+                self.queue_flight = None;
+            }
+        }
+        if self.queued_messages.is_empty() || !state.ready || !state.can_queue {
+            return;
+        }
+        for agent in state.agents.iter().filter(|agent| !queue_agent_busy(agent)) {
+            let agent_id = text(agent, "id");
+            let key = draft_key(&self.settings.endpoint, agent_id);
+            if !self.queued_messages.contains_key(&key) {
+                continue;
+            }
+            if !self.state.ready
+                || state.agent_idle_transitions.get(agent_id)
+                    != self.state.agent_idle_transitions.get(agent_id)
+            {
+                self.queue_ready.insert(agent_id.to_owned());
+            }
+        }
+    }
+
     pub(super) fn send_next_queued(&mut self, cx: &mut Context<Desktop>) {
-        if self.active_draft().is_some() || self.state.active_agent.is_empty() {
+        if self.queue_flight.is_some()
+            || self.queue_preparing.is_some()
+            || self.pending_send.is_some()
+            || !self.state.ready
+            || !self.state.can_queue
+        {
             return;
         }
-        let key = draft_key(&self.settings.endpoint, &self.state.active_agent);
-        let Some(items) = self.queued_messages.get_mut(&key) else {
+        let Some((agent_id, key, item)) = self.state.agents.iter().find_map(|agent| {
+            let agent_id = text(agent, "id");
+            if !self.queue_ready.contains(agent_id)
+                || queue_agent_busy(agent)
+                || agent["archivedAt"].is_string()
+                || self.state.workspaces.iter().any(|workspace| {
+                    workspace["id"] == agent["workspaceId"] && workspace["archivedAt"].is_string()
+                })
+            {
+                return None;
+            }
+            let key = draft_key(&self.settings.endpoint, agent_id);
+            let item = self.queued_messages.get(&key)?.first()?;
+            if item.dispatch_unconfirmed {
+                return None;
+            }
+            let item = item.clone();
+            Some((agent_id.to_owned(), key, item))
+        }) else {
             return;
         };
-        let Some(item) = items.first().cloned() else {
+        self.dispatch_queued_message(agent_id, key, item, cx);
+    }
+
+    fn retry_queued_message(&mut self, key: &str, id: &str, cx: &mut Context<Desktop>) {
+        let agent_id = self.state.active_agent.clone();
+        if self.queue_flight.is_some()
+            || self.queue_preparing.is_some()
+            || self.pending_send.is_some()
+            || !self.state.ready
+            || !self.state.can_queue
+            || draft_key(&self.settings.endpoint, &agent_id) != key
+        {
             return;
-        };
-        items.remove(0);
-        if items.is_empty() {
-            self.queued_messages.remove(&key);
         }
-        let archived = self
+        if let Some(item) = self
+            .queued_messages
+            .get(key)
+            .and_then(|items| {
+                items
+                    .iter()
+                    .find(|item| item.id == id && item.dispatch_unconfirmed)
+            })
+            .cloned()
+        {
+            self.dispatch_queued_message(agent_id, key.to_owned(), item, cx);
+        }
+    }
+
+    pub(super) fn finish_queue_preparation(&mut self, cx: &mut Context<Desktop>) {
+        let Some((agent_id, key, id, request_id)) = self.queue_preparing.clone() else {
+            return;
+        };
+        if !self.state.connected {
+            self.queue_preparing = None;
+            return;
+        }
+        let Some((_, result)) = self
             .state
-            .agents
-            .iter()
-            .any(|a| text(a, "id") == self.state.active_agent && a["archivedAt"].is_string());
-        if self.pending_send.is_some() || !self.state.ready || self.state.busy || archived {
-            self.queued_messages.entry(key).or_default().insert(0, item);
+            .queued_images
+            .as_ref()
+            .filter(|(completed, _)| *completed == request_id)
+        else {
             return;
-        }
-        let Some(worker) = &self.worker else {
-            self.queued_messages.entry(key).or_default().insert(0, item);
-            self.local_error = "连接未就绪，请稍后再试".into();
-            self.persist_queue();
+        };
+        let Some(prepared) = result.clone() else {
+            self.queue_preparing = None;
+            self.queue_ready.remove(&agent_id);
+            return;
+        };
+        let Some(queued) = self
+            .queued_messages
+            .get_mut(&key)
+            .and_then(|items| items.iter_mut().find(|queued| queued.id == id))
+        else {
+            self.queue_preparing = None;
+            return;
+        };
+        queued.prepared_images = prepared;
+        let item = queued.clone();
+        self.queue_preparing = None;
+        self.dispatch_queued_message(agent_id, key, item, cx);
+    }
+
+    fn dispatch_queued_message(
+        &mut self,
+        agent_id: String,
+        key: String,
+        item: QueuedComposerMessage,
+        cx: &mut Context<Desktop>,
+    ) {
+        let Some(worker) = &self.worker else { return };
+        let Ok(slot) = worker.commands.clone().try_reserve_owned() else {
+            return;
+        };
+        let Some(queued) = self
+            .queued_messages
+            .get_mut(&key)
+            .and_then(|items| items.iter_mut().find(|queued| queued.id == item.id))
+        else {
+            return;
+        };
+        if self.state.can_upload_image_attachments
+            && !item.dispatch_unconfirmed
+            && !item.images.is_empty()
+            && item.prepared_images.is_empty()
+        {
+            let request_id = uuid::Uuid::new_v4().to_string();
+            slot.send(Command::PrepareQueueImages {
+                request_id: request_id.clone(),
+                images: item.images,
+            });
+            self.queue_preparing = Some((agent_id, key, item.id, request_id));
             cx.notify();
             return;
+        }
+        queued.dispatch_unconfirmed = true;
+        // Retain the exact attachment references across acknowledgement loss and restarts.
+        if !self.persist_queue() {
+            if let Some(queued) = self
+                .queued_messages
+                .get_mut(&key)
+                .and_then(|items| items.iter_mut().find(|queued| queued.id == item.id))
+            {
+                queued.dispatch_unconfirmed = item.dispatch_unconfirmed;
+            }
+            self.queue_ready.remove(&agent_id);
+            self.local_error = "无法保存排队消息，发送已暂停".into();
+            cx.notify();
+            return;
+        }
+        let images = if item.prepared_images.is_empty() {
+            item.images
+        } else {
+            Vec::new()
         };
-        let id = item.id.clone();
-        let agent_id = self.state.active_agent.clone();
-        let restore = item.clone();
         let command = Command::Send {
-            images: item.images.clone(),
-            attachments: item.attachments.clone(),
-            text: item.text.clone(),
-            message_id: id.clone(),
+            target: Some(agent_id.clone()),
+            prepared_images: item.prepared_images,
+            images,
+            attachments: item.attachments,
+            text: item.text,
+            message_id: item.id.clone(),
             behavior: paseo_native_client::controller::SendBehavior::Queue,
         };
-        if let Err(e) = worker.commands.try_send(command) {
-            self.local_error = format!("操作未发送：{e}");
-            self.queued_messages
-                .entry(key)
-                .or_default()
-                .insert(0, restore);
-            self.persist_queue();
-            cx.notify();
-            return;
-        }
-        self.local_error.clear();
-        let has_images = !item.images.is_empty();
-        let image_count = item.images.len();
-        self.record_sent_images(&id, item.images);
-        self.record_sent_attachments(&id, item.attachments);
-        let seq = self
-            .state
-            .timeline
-            .entries
-            .last()
-            .map(|e| e.seq_end + 1)
-            .unwrap_or(1);
-        let mut wire_item = json!({
-            "type": "user_message",
-            "clientMessageId": id,
-            "messageId": id,
-            "text": item.text,
-        });
-        if has_images {
-            wire_item["images"] = json!((0..image_count).map(|_| json!({})).collect::<Vec<_>>());
-        }
-        let entry = Arc::new(paseo_native_protocol::TimelineEntry {
-            item: wire_item,
-            seq_start: seq,
-            seq_end: seq,
-            timestamp: chrono::Utc::now().to_rfc3339(),
-            turn_id: None,
-        });
-        self.optimistic_sends.push(OptimisticSend {
-            id,
-            agent_id,
-            raw_body: item.text,
-            pasted_texts: Vec::new(),
-            entry: entry.clone(),
-            from_queue: true,
-        });
-        let old_len = self.state.timeline.entries.len();
-        let timeline = Arc::make_mut(&mut self.state.timeline);
-        timeline.entries.push(entry);
-        timeline.revision = timeline.revision.wrapping_add(1);
-        self.list.splice(old_len..old_len, 1);
-        self.follow_latest();
-        self.persist_queue();
+        slot.send(command);
+        self.queue_ready.remove(&agent_id);
+        self.queue_flight = Some((key, item.id));
         cx.notify();
     }
     fn import_images(&mut self, sources: Vec<Source>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1177,6 +1317,8 @@ mod tests {
         };
         let both = QueuedComposerMessage {
             id: "q1".into(),
+            dispatch_unconfirmed: false,
+            prepared_images: Vec::new(),
             text: "额度刷新失败".into(),
             images: vec![img.clone()],
             attachments: vec![att.clone()],
@@ -1188,6 +1330,8 @@ mod tests {
 
         let only_img = QueuedComposerMessage {
             id: "q2".into(),
+            dispatch_unconfirmed: false,
+            prepared_images: Vec::new(),
             text: "   ".into(),
             images: vec![img],
             attachments: Vec::new(),
@@ -1196,6 +1340,8 @@ mod tests {
 
         let only_text = QueuedComposerMessage {
             id: "q3".into(),
+            dispatch_unconfirmed: false,
+            prepared_images: Vec::new(),
             text: "纯文本".into(),
             images: Vec::new(),
             attachments: Vec::new(),

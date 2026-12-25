@@ -1,14 +1,15 @@
 use paseo_native_protocol::{Value, json, text};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct ForkDraft {
     pub id: String,
     pub endpoint: String,
     pub source: Value,
     pub workspace: Value,
     pub setup: Value,
-    pub attachment: Option<Value>,
+    pub attachment: Option<Arc<Value>>,
     pub item_count: u64,
     pub caption: String,
     pub prompt: String,
@@ -58,7 +59,7 @@ impl ForkDraft {
             source,
             workspace,
             setup,
-            attachment,
+            attachment: attachment.map(Arc::new),
             item_count,
             caption,
             prompt: String::new(),
@@ -78,8 +79,8 @@ impl ForkDraft {
             "新会话"
         }
     }
-    pub fn ready_to_send(&self, has_images: bool) -> bool {
-        (!self.prompt.trim().is_empty() || has_images)
+    pub fn ready_to_send(&self, has_attachments: bool) -> bool {
+        (!self.prompt.trim().is_empty() || has_attachments)
             && !text(&self.setup, "provider").is_empty()
             && if self.new_workspace {
                 !self.path.trim().is_empty()
@@ -95,16 +96,26 @@ pub(super) fn load() -> Vec<ForkDraft> {
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default()
 }
-pub(super) fn save(drafts: &[ForkDraft]) -> anyhow::Result<()> {
-    let path = crate::config::Settings::drafts_path()?.with_file_name("fork-drafts.json");
+pub(super) fn save_to(
+    path: &std::path::Path,
+    drafts: &[ForkDraft],
+) -> anyhow::Result<(usize, f64, f64)> {
+    let started = std::time::Instant::now();
+    let bytes = serde_json::to_vec(drafts)?;
+    let serialize_ms = started.elapsed().as_secs_f64() * 1000.;
+    let writing = std::time::Instant::now();
     std::fs::create_dir_all(
         path.parent()
             .ok_or_else(|| anyhow::anyhow!("草稿目录不可用"))?,
     )?;
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec(drafts)?)?;
+    std::fs::write(&tmp, &bytes)?;
     std::fs::rename(tmp, path)?;
-    Ok(())
+    Ok((
+        bytes.len(),
+        serialize_ms,
+        writing.elapsed().as_secs_f64() * 1000.,
+    ))
 }
 #[cfg(test)]
 mod tests {

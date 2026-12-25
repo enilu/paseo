@@ -6,8 +6,14 @@ mod config;
 mod notify;
 mod theme;
 mod ui;
+mod verification;
 fn main() {
-    tracing_subscriber::fmt().with_env_filter("warn").init();
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
+        )
+        .init();
     let runtime = std::sync::Arc::new(
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -15,6 +21,13 @@ fn main() {
             .build()
             .expect("Unable to initialize network runtime"),
     );
+    if verification::requested() {
+        if let Err(error) = verification::run(runtime) {
+            tracing::error!(%error,"DOCX verification failed");
+            std::process::exit(1);
+        }
+        return;
+    }
     gpui_kit::application()
         .with_assets(assets::Assets)
         .run(move |cx| {

@@ -1446,7 +1446,7 @@ impl Desktop {
         }
         let mut permissions = div()
             .id("permissions")
-            .max_h(px(260.))
+            .max_h(px(420.))
             .overflow_y_scroll()
             .flex()
             .flex_col()

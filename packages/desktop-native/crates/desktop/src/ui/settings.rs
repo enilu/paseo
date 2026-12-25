@@ -282,12 +282,10 @@ impl Desktop {
                         div()
                             .text_sm()
                             .text_color(rgb(MUTED))
-                            .child(if self.state.ready {
-                                "已连接"
-                            } else if self.worker.is_some() {
-                                "正在连接…"
+                            .child(if self.state.status.is_empty() {
+                                "尚未连接".to_string()
                             } else {
-                                "尚未连接"
+                                self.state.status.clone()
                             }),
                     ),
             )

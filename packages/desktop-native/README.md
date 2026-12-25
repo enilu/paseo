@@ -1,3 +1,17 @@
+0.1.42 撤回 0.1.41 为切换提示增加的缓存作废处理。缓存格式保持不变，现有文件直接读取，不迁移、不按版本强制补拉历史；保留原有的缓存展示、增量同步和新鲜度检查，已订阅且内存命中的会话继续保持零网络往返切换。Provider 切换提示继续展示主机下发的记录。
+
+0.1.41 Provider 切换提示对齐原版：声明接收 `provider_switch` 时间线记录，实时切换及重新打开历史时显示“已从 … 切换到 …”分隔线；点击展开前后模型、上下文数量、字符预算与裁剪原因。折叠工作过程仍保留切换提示，重复同步不会生成重复记录；升级后重新加载旧版过滤过切换记录的历史缓存。同一 Provider 内调整模型继续沿用原版行为。
+
+0.1.40 普通附件修复：新会话及新工作区的首条消息会合并普通上传文件和分叉上下文；支持仅附件发送，上传未完成时禁止提交，失败时保留附件供重试。已有会话继续沿用上传文件引用，Word 正文由 Agent 使用工具解析。可选的 `--verification-workspaces --verify-output <绝对路径>` 和 `--verify-docx <清单> --verify-workspace <ID> --verify-output <绝对路径>` 用于验证安装后的上传与内容读取；默认使用现有连接和系统凭据，不导出凭据，也不修改客户端设置。显式 `--endpoint` 可连接隔离测试主机。
+
+0.1.39 多题确认交互对齐原版：按问题标题切换标签并标记已答，单题隐藏标签；选择后点“下一步”，最后统一提交，必答未完成时禁用提交。单选与自定义回答互相替换，多选保留两者；支持选项说明、预览、占位提示和关闭语义。题目内容独立滚动，底部按钮保持可见。
+
+0.1.38 分叉响应优化：上下文准备在独立后台任务执行，15 秒超时，期间可继续切换会话；菜单显示旋转进度。草稿先在内存生效，后台合并保存，失败保留草稿并提示，正常退出时保存最后版本。`RUST_LOG=paseo_native_desktop=info` 可查看 `fork.ready`（排队、导出、结果交付、界面准备）、`fork.frame`（下一绘制帧）和 `fork.persist`（序列化、写入）分段计时，不记录上下文正文。
+
+0.1.37 上下文压缩对齐原版：`/compact` 的开始与完成合并为同一条状态分隔线，压缩中显示旋转指示，完成后显示手动、自动或 token 提示；加载历史、重连和折叠工作过程时保留一致显示，不再将压缩事件展开为 JSON。
+
+0.1.36 重连与归档优化：补齐写入超时、前台连接探测与断线恢复；归档保留确认框，确认后隐藏侧栏项并在后台执行，失败恢复显示；成功后局部更新，独立目录未清理时提示保留原因。
+
 0.1.35 兼容性修复：修复新版额度流、图片重复注入、排队消息立即发送丢草稿、通知去重与窗口焦点判断；便携版 Toast 增加 AUMID 回退。
 
 # Paseo Native (Windows)
@@ -155,6 +169,8 @@ cargo run -p paseo-native-client --bin probe -- --endpoint <endpoint> --exercise
 增加 `--settings-exercise` 可在隔离会话上验证模型、思考强度、模式、重命名和归档恢复。
 
 增加 `--disconnect-file <connection.json 中的 disconnectFile>` 可让测试代理断开物理连接，验证同一个客户端实例自动重连。它不会停止 daemon。探针随后还会验证等待审批期间取消任务。
+
+验证完整进程重启时，需要 Node.js 22.16 及以上版本。用独立的 runtime 目录运行 `node --import tsx packages/desktop-native/tests/isolated-daemon.mts --supervise-restarts`。读取该目录的 `supervisor.json`，给探针传入其中的 `daemonEndpoint`、`workspaceId`，并增加 `--exercise --provider claude --restart-file <restartFile>`。测试会强制结束隔离 daemon 进程，确认端口不可访问，等待 6 秒，再用相同端口和数据目录启动新进程；同一个 Rust 客户端连续恢复两次，核对历史并执行重命名。过程记录在 `restart-events.jsonl`。结束后向 `shutdownFile` 写入任意非空内容，关闭测试进程。
 
 隔离服务还会输出 `shareBaseUrl`（复用生产网站的分享 API + 内存存储）。为探针增加 `--share-base <shareBaseUrl> --share-output <runtime/share-result.json>` 可生成仅存于本机的加密测试分享，再从仓库根目录运行 `npx tsx packages/desktop-native/tests/verify-share.mts <runtime/share-result.json>`，用原版网页解密函数验证 Rust 输出。不要将该探针参数指向真实分享服务；测试分享文件包含解密钥匙，不作为交付产物。
 

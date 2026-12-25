@@ -43,7 +43,8 @@ pub(super) fn load(dir: &Path, endpoint: &str, agent_id: &str) -> Option<Arc<Tim
             return None;
         }
     };
-    if stored.version != 1 || stored.epoch.is_empty() || stored.entries.is_empty() {
+    // 0.1.41 wrote version 2 without changing the storage format.
+    if !matches!(stored.version, 1 | 2) || stored.epoch.is_empty() || stored.entries.is_empty() {
         return None;
     }
     let entries = stored.entries.into_iter().map(Arc::new).collect();
@@ -168,6 +169,16 @@ mod tests {
         assert_eq!(loaded.entries.len(), 1);
         assert_eq!(loaded.entries[0].body(), "hello");
         assert_eq!(loaded.end.as_ref().map(|c| c.seq), Some(1));
+        // The model-switch feature did not change the cache storage format.
+        let path = entry_path(&dir, "wss://host/ws", "agent-1");
+        let mut old: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        old["version"] = json!(2);
+        std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+        let old = load(&dir, "wss://host/ws", "agent-1").expect("same format remains readable");
+        assert_eq!(old.entries[0].body(), "hello");
+        save(&dir, "wss://host/ws", "agent-1", &timeline);
+        assert!(load(&dir, "wss://host/ws", "agent-1").is_some());
         remove(&dir, "wss://host/ws", "agent-1");
         assert!(load(&dir, "wss://host/ws", "agent-1").is_none());
         let _ = std::fs::remove_dir_all(&dir);

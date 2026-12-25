@@ -163,6 +163,18 @@ impl ViewState {
     }
 }
 pub(super) enum ViewEvent {
+    SearchPage {
+        generation: u64,
+        reset_count: u64,
+        cursor: paseo_native_protocol::Cursor,
+        request_id: String,
+        cancel: tokio::sync::oneshot::Receiver<()>,
+        page: Option<Value>,
+    },
+    QueueImages {
+        message_id: String,
+        result: Result<Vec<crate::uploads::UploadedAttachment>>,
+    },
     Outline {
         generation: u64,
         sequence: u64,
@@ -793,7 +805,8 @@ impl Session {
         tasks: &mut JoinSet<()>,
     ) {
         if self.state.active_agent == id
-            && (self.state.view_loading || self.state.view_error.is_empty())
+            && (self.state.view_loading
+                || self.timeline_subscription.is_some() && self.state.view_error.is_empty())
         {
             return;
         }
@@ -1069,6 +1082,40 @@ impl Session {
     }
     pub(super) fn view_event(&mut self, event: ViewEvent, tasks: &mut JoinSet<()>) {
         match event {
+            ViewEvent::SearchPage {
+                generation,
+                reset_count,
+                cursor,
+                request_id,
+                mut cancel,
+                page,
+            } => {
+                if generation == self.views.generation
+                    && matches!(
+                        cancel.try_recv(),
+                        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+                    )
+                {
+                    if self.state.timeline.reset_count == reset_count
+                        && self.state.timeline.start.as_ref() == Some(&cursor)
+                        && let Some(page) = page
+                        && page["reset"] != true
+                        && text(&page, "epoch") == cursor.epoch
+                    {
+                        let mut timeline = self.state.timeline.clone();
+                        if Arc::make_mut(&mut timeline).apply_page(&page).is_ok() {
+                            self.state.timeline = timeline;
+                        }
+                    }
+                    self.state.search_page_completed = Some(request_id);
+                }
+            }
+            ViewEvent::QueueImages { message_id, result } => {
+                if let Err(error) = &result {
+                    self.state.error = error.to_string();
+                }
+                self.state.queued_images = Some((message_id, result.ok()));
+            }
             ViewEvent::Outline {
                 generation,
                 sequence,

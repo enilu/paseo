@@ -14,7 +14,7 @@ pub fn hello(client_id: &str, password: &str) -> Value {
         "owned_subscriptions":true, "explicit_event_subscriptions":true,
         "selective_agent_timeline":true, "reasoning_merge_enum":true,
         "timeline_replacement_invalidation":true, "timeline_rewind_operations":true,
-        "compact_provider_snapshots":true
+        "compact_provider_snapshots":true, "timeline_provider_switches":true
     }});
     if !password.is_empty() {
         v["auth"] = json!({"kind":"password","password":password});
@@ -423,6 +423,7 @@ mod tests {
         assert!(v.get("auth").is_none());
         assert!(v["capabilities"].get("binary_chunking_v1").is_none());
         assert!(v["capabilities"].get("plugin_timeline_items").is_none());
+        assert_eq!(v["capabilities"]["timeline_provider_switches"], true);
     }
 
     #[test]

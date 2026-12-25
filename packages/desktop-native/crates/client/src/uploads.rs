@@ -85,7 +85,10 @@ pub fn file_upload_request(
 pub fn uploaded_file_from_response(response: &Value) -> Result<UploadedAttachment> {
     let file = &response["payload"]["file"];
     if file["type"] != "uploaded_file" {
-        let error = text_or(&response["payload"]["error"], "上传被主机拒绝");
+        let error = response["payload"]["error"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("上传被主机拒绝");
         bail!("{error}");
     }
     Ok(UploadedAttachment {
@@ -215,6 +218,7 @@ mod tests {
 
         let failed = uploaded_file_from_response(&json!({"payload": {"error": "quota"}}));
         assert!(failed.is_err());
+        assert!(failed.unwrap_err().to_string().contains("quota"));
     }
 
     #[test]

@@ -106,7 +106,6 @@ fn menu_item(
                             .find(|w| text(w, "id") == row.id)
                             .cloned();
                         if this.sidebar_archive_target.is_some() {
-                            this.sidebar_archive_pending = false;
                             this.open_surface(DialogKind::SidebarArchive, window, cx);
                         }
                     }
@@ -235,8 +234,8 @@ impl Desktop {
     pub(super) fn receive_sidebar_actions(
         &mut self,
         state: &Snapshot,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
     ) {
         if let Some(rename) = &mut self.sidebar_rename {
             let target = state
@@ -254,37 +253,56 @@ impl Desktop {
                 self.sidebar_rename = None;
             }
         }
-        if self.sidebar_archive_pending && !state.busy {
-            let target = self.sidebar_archive_target.as_ref().map(|w| text(w, "id"));
-            if let Some(target) =
-                target.filter(|id| state.archived_workspace.as_deref() == Some(*id))
-            {
-                let target = target.to_string();
-                let archived = self
-                    .state
-                    .agents
-                    .iter()
-                    .filter(|a| text(a, "workspaceId") == target)
-                    .map(|a| text(a, "id"))
-                    .collect::<HashSet<_>>();
-                self.open_tabs.retain(|id| !archived.contains(id.as_str()));
-                self.settings.host_mut().workspace_agents.remove(&target);
+        for result in state
+            .archive_results
+            .iter()
+            .filter(|result| result.sequence > self.archive_result_sequence)
+            .cloned()
+            .collect::<Vec<_>>()
+        {
+            self.archive_result_sequence = result.sequence;
+            if result.outcome == paseo_native_client::ArchiveOutcome::Archived {
+                self.open_tabs.retain(|id| !result.agent_ids.contains(id));
+                self.settings
+                    .host_mut()
+                    .workspace_agents
+                    .remove(&result.workspace_id);
                 self.settings.host_mut().open_tabs = self.open_tabs.clone();
                 self.save_settings_async();
                 self.sync_open_tabs();
-                self.sidebar_archive_pending = false;
-                self.sidebar_archive_target = None;
-                if self
-                    .active_dialog
-                    .is_some_and(|(_, kind)| kind == DialogKind::SidebarArchive)
-                {
-                    self.close_surface(window, cx);
+                self.notice = result.notice.unwrap_or_else(|| "会话已归档".into());
+            } else {
+                self.notice = "归档未完成，会话已恢复显示。".into();
+                if let paseo_native_client::ArchiveOutcome::Unconfirmed(reason) = result.outcome {
+                    self.local_error =
+                        format!("归档结果尚未确认，请重连后核对；不会自动重发归档。{reason}");
                 }
-                self.notice = "会话已归档".into();
-            } else if !state.error.is_empty() || !state.connected {
-                self.sidebar_archive_pending = false;
             }
         }
+    }
+    fn confirm_sidebar_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.sidebar_archive_target.as_ref() else {
+            return;
+        };
+        let id = text(target, "id").to_string();
+        if !self.state.ready || self.state.busy || self.state.archiving_workspaces.contains(&id) {
+            return;
+        }
+        let Some(worker) = self.worker.as_ref() else {
+            return;
+        };
+        if let Err(error) = worker.commands.try_send(Command::ArchiveWorkspace(id)) {
+            self.local_error = format!("归档请求未发送：{error}");
+            cx.notify();
+            return;
+        }
+        self.stash_draft(cx);
+        self.save_drafts(cx);
+        self.close_surface(window, cx);
+        self.sidebar_archive_target = None;
+        self.local_error.clear();
+        self.notice = "正在后台归档，可继续操作其他会话。".into();
+        cx.notify();
     }
     pub(super) fn sidebar_archive_form(&self, cx: &mut Context<Self>) -> AnyElement {
         let target = self.sidebar_archive_target.clone().unwrap_or(Value::Null);
@@ -298,7 +316,7 @@ impl Desktop {
             )))
             .when(target["workspaceKind"] == "worktree", |r| {
                 r.child(
-                    Label::new("归档还会清理独立工作目录。存在未保存改动时，主机会拒绝归档。")
+                    Label::new("归档还会清理独立工作目录。无法安全清理时会保留目录，并提示原因。")
                         .text_sm()
                         .text_color(rgb(MUTED)),
                 )
@@ -312,31 +330,25 @@ impl Desktop {
                         Button::new("cancel-sidebar-archive")
                             .label("取消")
                             .ghost()
-                            .disabled(self.sidebar_archive_pending)
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.close_surface(window, cx)),
                             ),
                     )
                     .child(
                         Button::new("confirm-sidebar-archive")
-                            .label(if self.sidebar_archive_pending {
-                                "正在归档…"
-                            } else {
-                                "归档会话"
-                            })
+                            .label("归档会话")
                             .accessibility_label("确认归档会话")
                             .primary()
                             .disabled(
                                 !self.state.ready
                                     || self.state.busy
-                                    || self.sidebar_archive_pending,
+                                    || self
+                                        .state
+                                        .archiving_workspaces
+                                        .contains(text(&target, "id")),
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(target) = &this.sidebar_archive_target {
-                                    let id = text(target, "id").to_string();
-                                    this.dispatch(Command::ArchiveWorkspace(id), cx);
-                                    this.sidebar_archive_pending = this.state.busy;
-                                }
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.confirm_sidebar_archive(window, cx)
                             })),
                     ),
             )

@@ -97,7 +97,7 @@ pub(super) fn pinned_ids(state: &Snapshot, stored: &[String]) -> Vec<String> {
     let mut pins = state
         .workspaces
         .iter()
-        .filter(|w| w["pinnedAt"].is_string())
+        .filter(|w| w["pinnedAt"].is_string() && !state.workspace_is_hidden(text(w, "id")))
         .collect::<Vec<_>>();
     pins.sort_by(|a, b| {
         text(b, "pinnedAt")
@@ -124,6 +124,7 @@ pub(super) fn sidebar_rows(
         .iter()
         .filter(|w| {
             w["pinnedAt"].is_string()
+                && !state.workspace_is_hidden(text(w, "id"))
                 && (!archived
                     || state
                         .agents
@@ -150,6 +151,7 @@ pub(super) fn sidebar_rows(
             && !contains(text(w, "name"), &query)
             && !contains(text(w, "projectDisplayName"), &query)
             && !contains(text(w, "workspaceDirectory"), &query)
+            && !contains(text(&w["gitRuntime"], "currentBranch"), &query)
             && !agents.iter().any(|a| agent_matches(a, &query))
         {
             continue;
@@ -217,6 +219,44 @@ pub(super) fn sidebar_rows(
     }
     result
 }
+pub(super) fn group_sidebar_by_status(rows: Vec<Row>) -> Vec<Row> {
+    let (mut grouped, rest): (Vec<_>, Vec<_>) = rows
+        .into_iter()
+        .partition(|row| row.pinned || row.id == "pinned");
+    for (status, title) in [
+        ("needs_input", "待处理"),
+        ("failed", "出错"),
+        ("running", "运行中"),
+        ("attention", "待查看"),
+        ("done", "空闲"),
+    ] {
+        let section = rest.iter().filter(|row| {
+            matches!(row.kind, Kind::Workspace | Kind::Agent) && row.status == status
+        });
+        let mut section = section.peekable();
+        if section.peek().is_none() {
+            continue;
+        }
+        grouped.push(Row::new(Kind::Section, status, title, "", 0));
+        grouped.extend(section.map(|row| {
+            let mut row = row.clone();
+            row.depth = 0;
+            row
+        }));
+    }
+    grouped.extend(rest.into_iter().filter(|row| row.kind == Kind::Hint));
+    if grouped.is_empty() {
+        grouped.push(Row::new(
+            Kind::Hint,
+            "empty-status",
+            "没有匹配的工作区或会话",
+            "",
+            0,
+        ));
+    }
+    grouped
+}
+
 struct Project<'a> {
     id: &'a str,
     title: &'a str,
@@ -305,7 +345,9 @@ fn filtered_rows(
         .collect::<HashSet<_>>();
     let mut other = Vec::new();
     for a in state.agents.iter() {
-        if filter.excluded.contains(text(a, "workspaceId"))
+        if state.archiving_workspaces.contains(text(a, "workspaceId"))
+            || (!archived && state.workspace_is_hidden(text(a, "workspaceId")))
+            || filter.excluded.contains(text(a, "workspaceId"))
             || (filter.archived_only && !a["archivedAt"].is_string())
         {
             continue;
@@ -321,7 +363,8 @@ fn filtered_rows(
         }
     }
     for w in state.workspaces.iter() {
-        if filter.excluded.contains(text(w, "id"))
+        if state.workspace_is_hidden(text(w, "id"))
+            || filter.excluded.contains(text(w, "id"))
             || (filter.archived_only && !by_workspace.contains_key(text(w, "id")))
         {
             continue;
@@ -392,7 +435,8 @@ fn filtered_rows(
             let name = text(w, "name");
             let workspace_match = project_match
                 || contains(name, &query)
-                || contains(text(w, "workspaceDirectory"), &query);
+                || contains(text(w, "workspaceDirectory"), &query)
+                || contains(text(&w["gitRuntime"], "currentBranch"), &query);
             let agents = by_workspace
                 .get(id)
                 .into_iter()
@@ -472,6 +516,70 @@ mod tests {
     use paseo_native_protocol::json;
     use std::sync::Arc;
     #[test]
+    fn pending_archive_hides_pinned_and_search_rows_then_failure_restores_the_same_order() {
+        let mut state = Snapshot {
+            projects: vec![json!({"projectId":"p","projectDisplayName":"Project"})].into(),
+            workspaces: vec![
+                json!({"id":"w","name":"needle","projectId":"p","pinnedAt":"2026-12-25"}),
+                json!({"id":"other","name":"Other","projectId":"p"}),
+            ]
+            .into(),
+            agents: vec![json!({"id":"a","title":"needle","workspaceId":"w"})].into(),
+            ..Default::default()
+        };
+        let rows = |state: &Snapshot, query| {
+            sidebar_rows(
+                state,
+                query,
+                false,
+                &HashSet::from(["p".into()]),
+                false,
+                &[],
+                &[],
+            )
+        };
+        let before = rows(&state, "")
+            .iter()
+            .map(|row| row.id.clone())
+            .collect::<Vec<_>>();
+        Arc::make_mut(&mut state.archiving_workspaces).insert("w".into());
+        assert!(
+            !rows(&state, "")
+                .iter()
+                .any(|row| row.id == "w" || row.id == "a")
+        );
+        assert!(
+            !rows(&state, "needle")
+                .iter()
+                .any(|row| row.id == "w" || row.id == "a")
+        );
+        assert!(rows(&state, "").iter().any(|row| row.id == "other"));
+        Arc::make_mut(&mut state.archiving_workspaces).clear();
+        assert_eq!(
+            rows(&state, "")
+                .iter()
+                .map(|row| row.id.clone())
+                .collect::<Vec<_>>(),
+            before
+        );
+        assert_eq!(state.agents[0]["id"], "a");
+        Arc::make_mut(&mut state.workspaces).retain(|w| text(w, "id") != "w");
+        Arc::make_mut(&mut state.archive_results).push(paseo_native_client::ArchiveResult {
+            sequence: 1,
+            workspace_id: "w".into(),
+            agent_ids: vec!["a".into()],
+            outcome: paseo_native_client::ArchiveOutcome::Archived,
+            notice: None,
+        });
+        assert!(!rows(&state, "needle").iter().any(|row| row.id == "a"));
+        Arc::make_mut(&mut state.agents)[0]["archivedAt"] = json!("2026-12-25T00:00:00Z");
+        assert!(
+            sidebar_rows(&state, "needle", true, &HashSet::new(), false, &[], &[])
+                .iter()
+                .any(|row| row.id == "a")
+        );
+    }
+    #[test]
     fn pinned_workspaces_are_not_duplicated_and_search_keeps_matching_chats() {
         let state = Snapshot {
             projects: vec![json!({"projectId":"p","projectDisplayName":"Project"})].into(),
@@ -541,6 +649,24 @@ mod tests {
         );
         assert!(state.agents.iter().any(|a| a["id"] == "a"));
     }
+    #[test]
+    fn status_groups_keep_pins_and_prioritize_actionable_workspaces() {
+        let mut pinned = Row::new(Kind::Workspace, "pin", "Pinned", "", 0);
+        pinned.pinned = true;
+        pinned.status = "failed".into();
+        let mut running = Row::new(Kind::Workspace, "run", "Running", "", 1);
+        running.status = "running".into();
+        let mut waiting = Row::new(Kind::Workspace, "wait", "Waiting", "", 1);
+        waiting.status = "needs_input".into();
+        let grouped = group_sidebar_by_status(vec![pinned, running, waiting]);
+        let ids = grouped
+            .iter()
+            .map(|row| row.id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, ["pin", "needs_input", "wait", "running", "run"]);
+        assert!(grouped.iter().all(|row| row.depth == 0));
+    }
+
     #[test]
     fn stored_project_order_is_applied_before_rendering() {
         let state = Snapshot {
