@@ -383,6 +383,7 @@ fn preferred_for_provider(
 }
 
 fn model_picker_item(
+    colors: Palette,
     label: &str,
     description: &str,
     selected: bool,
@@ -399,8 +400,8 @@ fn model_picker_item(
         .px_2()
         .py_1()
         .rounded_md()
-        .when(selected, |r| r.bg(rgb(HOVER)))
-        .hover(|r| r.bg(rgb(HOVER)))
+        .when(selected, |r| r.bg(rgb(colors.hover)))
+        .hover(|r| r.bg(rgb(colors.hover)))
         .cursor_pointer()
         .on_click(move |_, window, cx| {
             let _ = view.update(cx, |this, cx| {
@@ -428,8 +429,12 @@ fn model_picker_item(
                             .id(SharedString::from(format!("fav-model-{fav_key}")))
                             .px_1()
                             .text_xs()
-                            .text_color(rgb(if is_fav { 0xe6b450 } else { SUBTLE }))
-                            .hover(|s| s.text_color(rgb(0xe6b450)))
+                            .text_color(rgb(if is_fav {
+                                colors.warning
+                            } else {
+                                colors.subtle
+                            }))
+                            .hover(|s| s.text_color(rgb(colors.warning)))
                             .on_click(move |_, _, cx| {
                                 cx.stop_propagation();
                                 let _ = star_view.update(cx, |this, cx| {
@@ -443,7 +448,7 @@ fn model_picker_item(
                     r.child(
                         Icon::new(gpui_kit::assets::IconName::Check)
                             .size(px(14.))
-                            .text_color(rgb(MUTED)),
+                            .text_color(rgb(colors.muted)),
                     )
                 }),
         )
@@ -451,7 +456,7 @@ fn model_picker_item(
             r.child(
                 div()
                     .text_xs()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(colors.muted))
                     .truncate()
                     .child(description.to_string()),
             )
@@ -467,6 +472,7 @@ impl Desktop {
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let colors = *palette(cx);
         let providers: Vec<Value> = self
             .state
             .providers
@@ -525,7 +531,7 @@ impl Desktop {
                     .w(px(176.))
                     .flex_none()
                     .border_r_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(rgb(colors.border))
                     .p_2()
                     .flex()
                     .flex_col()
@@ -535,7 +541,7 @@ impl Desktop {
                             .px_2()
                             .py_1()
                             .text_xs()
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(colors.muted))
                             .child("配置文件"),
                     );
                 for provider in &providers {
@@ -560,8 +566,8 @@ impl Desktop {
                             .justify_start()
                             .gap_2()
                             .text_left()
-                            .when(active, |r| r.bg(rgb(HOVER)))
-                            .hover(|r| r.bg(rgb(HOVER)))
+                            .when(active, |r| r.bg(rgb(colors.hover)))
+                            .hover(|r| r.bg(rgb(colors.hover)))
                             .on_click(move |_, _, cx| {
                                 let _ = click_view.update(cx, |this, cx| {
                                     this.model_picker_provider = click_id.clone();
@@ -614,7 +620,7 @@ impl Desktop {
                                 .px_2()
                                 .py_1()
                                 .text_xs()
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(colors.muted))
                                 .child("收藏模型"),
                         );
                         for (pid, mid, lbl, desc, fkey) in fav_items {
@@ -623,6 +629,7 @@ impl Desktop {
                                 && mid == selected_model
                                 && selected_provider == pid;
                             models = models.child(model_picker_item(
+                                colors,
                                 &lbl,
                                 &desc,
                                 is_sel,
@@ -649,7 +656,12 @@ impl Desktop {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(div().text_xs().text_color(rgb(MUTED)).child(provider_name))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(colors.muted))
+                                    .child(provider_name),
+                            )
                             .when(has_error, |r| {
                                 let retry_view = content_view.clone();
                                 let cwd = retry_cwd.clone();
@@ -672,6 +684,7 @@ impl Desktop {
                         let is_selected = selected_provider == active_provider_for_content
                             && selected_model.is_empty();
                         models = models.child(model_picker_item(
+                            colors,
                             "默认模型",
                             "",
                             is_selected,
@@ -701,6 +714,7 @@ impl Desktop {
                             let click_view = content_view.clone();
                             let value = encode_model_choice(&selected_provider, &id);
                             models = models.child(model_picker_item(
+                                colors,
                                 &label,
                                 &description,
                                 id == selected_model,
@@ -1157,7 +1171,8 @@ impl Desktop {
         }
         cx.notify();
     }
-    pub(super) fn toolbar_controls(&self, _cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn toolbar_controls(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = *palette(cx);
         let a = self.effective_agent();
         let active_provider = text(&a, "provider");
         let disabled = if self.active_draft().is_some() {
@@ -1188,13 +1203,13 @@ impl Desktop {
                             || self.draft_submitting.is_some()
                             || a["archivedAt"].is_string(),
                     )
-                    .on_click(_cx.listener(|this, _, window, cx| this.choose_images(window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.choose_images(window, cx))),
             );
         if let Some(staged) = self.staged_provider_switch.as_ref() {
             row = row.child(
                 div()
                     .text_xs()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(colors.muted))
                     .child(format!("将于发送时切换到 {}", staged.provider)),
             );
         }
@@ -1202,7 +1217,7 @@ impl Desktop {
             .active_draft()
             .filter(|d| d.project_conversation && d.workspace["projectKind"] == "git")
         {
-            let view = _cx.entity().downgrade();
+            let view = cx.entity().downgrade();
             let selected = d.worktree;
             row = row.child(
                 Button::new("project-isolation")
@@ -1284,7 +1299,7 @@ impl Desktop {
                 + 36.)
                 .clamp(76., max_width);
             if field == "model" {
-                row = row.child(self.model_picker(title, active_provider, width, disabled, _cx));
+                row = row.child(self.model_picker(title, active_provider, width, disabled, cx));
                 continue;
             }
             row = row.child(
@@ -1295,8 +1310,8 @@ impl Desktop {
                     .items_center()
                     .gap_1()
                     .pl_1()
-                    .hover(|s| s.bg(rgb(HOVER)))
-                    .child(icon.size(px(17.)).text_color(rgb(MUTED)))
+                    .hover(|s| s.bg(rgb(colors.hover)))
+                    .child(icon.size(px(17.)).text_color(rgb(colors.muted)))
                     .child(
                         div().w(px(width)).child(
                             Select::new(picker)
@@ -1337,14 +1352,14 @@ impl Desktop {
                 let icon =
                     crate::assets::option_control_icon(&icon_name).text_color(rgb(if active {
                         match key.as_str() {
-                            "fast_mode" | "service_tier" => 0xe6b450,
-                            "auto_accept" => GREEN,
-                            "ultracode" => 0xb392f0,
-                            "plan_mode" => 0x79b8ff,
-                            _ => GREEN,
+                            "fast_mode" | "service_tier" => colors.warning,
+                            "auto_accept" => colors.green,
+                            "ultracode" => colors.purple,
+                            "plan_mode" => colors.plan,
+                            _ => colors.green,
                         }
                     } else {
-                        MUTED
+                        colors.muted
                     }));
                 match text(control, "type") {
                     "toggle" => {
@@ -1362,7 +1377,7 @@ impl Desktop {
                                 .accessibility_label(label)
                                 .tooltip(toggle_tooltip)
                                 .disabled(disabled)
-                                .on_click(_cx.listener(move |this, _, _, cx| {
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     this.apply_option_control(
                                         click_key.clone(),
                                         json!(!enabled),
@@ -1401,7 +1416,7 @@ impl Desktop {
                         } else {
                             tooltip
                         };
-                        let view = _cx.entity().downgrade();
+                        let view = cx.entity().downgrade();
                         let menu_key = key.clone();
                         let menu_choices = choices.clone();
                         let menu_current = current.clone();

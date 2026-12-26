@@ -164,6 +164,7 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let colors = *palette(cx);
         if kind == DialogKind::New {
             let id = self.new_workspace_hint.clone().or_else(|| {
                 self.current_agent()["workspaceId"]
@@ -259,8 +260,8 @@ impl Desktop {
             let identity = identity.clone();
             dialog
                 .title(title)
-                .bg(rgb(SURFACE))
-                .text_color(rgb(TEXT))
+                .bg(rgb(colors.surface))
+                .text_color(rgb(colors.text))
                 .text_size(rems(1.))
                 .w(px(500.))
                 .centered()
@@ -287,12 +288,13 @@ impl Desktop {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let colors = *palette(cx);
         let mut body = div()
             .flex()
             .flex_col()
             .gap_4()
             .text_size(rems(1.))
-            .text_color(rgb(TEXT));
+            .text_color(rgb(colors.text));
         let error = if !self.local_error.is_empty() {
             &self.local_error
         } else if kind == DialogKind::Share {
@@ -305,7 +307,7 @@ impl Desktop {
                 div()
                     .p_3()
                     .rounded_md()
-                    .bg(rgb(0x382724))
+                    .bg(rgb(colors.error_surface))
                     .text_sm()
                     .child(gpui_kit::component::label::Label::new(error.clone())),
             );
@@ -316,13 +318,14 @@ impl Desktop {
             DialogKind::New => self.new_form(cx),
             DialogKind::Manage => self.manage_form(cx),
             DialogKind::Share => self.share_form(cx),
-            DialogKind::Details => self.details_form(),
+            DialogKind::Details => self.details_form(colors),
             DialogKind::DraftContext => self.fork_context_view(cx),
             DialogKind::Usage => self.usage_form(cx),
         })
         .into_any_element()
     }
     fn usage_form(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = *palette(cx);
         let mut body = div()
             .flex()
             .flex_col()
@@ -340,9 +343,9 @@ impl Desktop {
                             .flex_1()
                             .text_xs()
                             .text_color(rgb(if self.state.usage_error.is_empty() {
-                                MUTED
+                                colors.muted
                             } else {
-                                0xe5484d
+                                colors.error
                             }))
                             .when(!self.state.usage_error.is_empty(), |el| {
                                 el.child(self.state.usage_error.clone())
@@ -374,8 +377,8 @@ impl Desktop {
                 .p_3()
                 .rounded_md()
                 .border_1()
-                .border_color(rgb(BORDER))
-                .bg(self.surface(SURFACE, 0.72))
+                .border_color(rgb(colors.border))
+                .bg(self.surface(colors.surface, 0.72))
                 .flex()
                 .flex_col()
                 .gap_2()
@@ -387,7 +390,7 @@ impl Desktop {
                         .child(
                             Icon::new(IconName::Network)
                                 .size(px(15.))
-                                .text_color(rgb(MUTED)),
+                                .text_color(rgb(colors.muted)),
                         )
                         .child(div().font_weight(FontWeight::MEDIUM).child(name))
                         .when(!source.plan_label.is_empty(), |r| {
@@ -396,8 +399,8 @@ impl Desktop {
                                     .text_xs()
                                     .px_1()
                                     .rounded_sm()
-                                    .bg(rgb(HOVER))
-                                    .text_color(rgb(MUTED))
+                                    .bg(rgb(colors.hover))
+                                    .text_color(rgb(colors.muted))
                                     .child(source.plan_label.clone()),
                             )
                         })
@@ -406,7 +409,7 @@ impl Desktop {
                                 div()
                                     .ml_auto()
                                     .text_xs()
-                                    .text_color(rgb(MUTED))
+                                    .text_color(rgb(colors.muted))
                                     .child(source.account_label.clone()),
                             )
                         }),
@@ -421,14 +424,14 @@ impl Desktop {
                     div()
                         .text_sm()
                         .text_color(rgb(if source.needs_manual_refresh {
-                            MUTED
+                            colors.muted
                         } else {
-                            0xe5484d
+                            colors.error
                         }))
                         .child(message),
                 );
             } else if source.has_error && !source.error_message.is_empty() {
-                card = card.child(div().text_xs().text_color(rgb(MUTED)).child(format!(
+                card = card.child(div().text_xs().text_color(rgb(colors.muted)).child(format!(
                     "上次更新失败（显示缓存数据）：{}",
                     source.error_message
                 )));
@@ -439,11 +442,11 @@ impl Desktop {
                 };
                 let clamped = percent.clamp(0.0, 100.0);
                 let tone = if clamped >= 90.0 {
-                    0xe5484d
+                    colors.error
                 } else if clamped >= 70.0 {
-                    0xe6b450
+                    colors.warning
                 } else {
-                    GREEN
+                    colors.green
                 };
                 let label = if window.label.is_empty() {
                     window.short_label.clone()
@@ -471,7 +474,7 @@ impl Desktop {
                             .w_full()
                             .h(px(5.))
                             .rounded_full()
-                            .bg(rgb(HOVER))
+                            .bg(rgb(colors.hover))
                             .overflow_hidden()
                             .child(
                                 div()
@@ -485,7 +488,7 @@ impl Desktop {
                     row = row.child(
                         div()
                             .text_xs()
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(colors.muted))
                             .child(format!("重置时间：{}", window.resets_at)),
                     );
                 }
@@ -520,6 +523,7 @@ impl Desktop {
         body.into_any_element()
     }
     fn add_project_form(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = *palette(cx);
         let ready = self.state.ready && !self.state.busy && self.state.can_add_project;
         div()
             .flex()
@@ -528,7 +532,7 @@ impl Desktop {
             .child(
                 div()
                     .text_sm()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(colors.muted))
                     .child("添加主机上的已有目录。添加项目后，可在项目右侧 + 开始新的任务。"),
             )
             .child(field(
@@ -588,6 +592,7 @@ impl Desktop {
             .into_any_element()
     }
     fn new_form(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = *palette(cx);
         let ready = self.state.ready && !self.state.busy;
         div()
             .flex()
@@ -596,7 +601,7 @@ impl Desktop {
             .child(
                 div()
                     .text_sm()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(colors.muted))
                     .child("选择工作区和 Agent，开始新的任务。"),
             )
             .child(field(
@@ -696,6 +701,7 @@ impl Desktop {
             .into_any_element()
     }
     fn manage_form(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = *palette(cx);
         let agent = self.current_agent();
         let idle = self.state.ready
             && !self.state.busy
@@ -729,7 +735,7 @@ impl Desktop {
                 div()
                     .pt_4()
                     .border_t_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(rgb(colors.border))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -737,7 +743,7 @@ impl Desktop {
                         div()
                             .flex_1()
                             .text_sm()
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(colors.muted))
                             .child("归档后仍可从会话列表中找回。"),
                     )
                     .child(
@@ -762,7 +768,7 @@ impl Desktop {
             )
             .into_any_element()
     }
-    fn details_form(&self) -> AnyElement {
+    fn details_form(&self, colors: Palette) -> AnyElement {
         let a = self.current_agent();
         let mut rows = div().flex().flex_col().gap_4();
         for (label, key) in [
@@ -776,13 +782,14 @@ impl Desktop {
                 label,
                 div()
                     .text_sm()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(colors.muted))
                     .child(text(&a, key).to_string()),
             ));
         }
         rows.into_any_element()
     }
     fn share_form(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = *palette(cx);
         if let Some(share) = &self.state.share
             && share.agent_id == self.state.active_agent
         {
@@ -795,13 +802,13 @@ impl Desktop {
                 .child(
                     div()
                         .text_xs()
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(colors.muted))
                         .child(format!("到期时间：{}", share.expires_at)),
                 )
                 .child(
                     gpui_kit::component::label::Label::new("链接已复制")
                         .text_sm()
-                        .text_color(rgb(GREEN)),
+                        .text_color(rgb(colors.green)),
                 )
                 .child(
                     div()
@@ -830,7 +837,7 @@ impl Desktop {
             .child(
                 div()
                     .text_sm()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(colors.muted))
                     .child("分享加密后的会话记录。持有完整链接的人可以查看。"),
             )
             .child(field(
@@ -905,6 +912,7 @@ impl Desktop {
         body.into_any_element()
     }
     fn header_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = *palette(cx);
         let a = self.current_agent();
         let active = self.active_draft().is_none() && !self.state.active_agent.is_empty();
         let workspace = self
@@ -920,13 +928,13 @@ impl Desktop {
         let view = cx.entity().downgrade();
         TitleBar::new()
             .h(px(36.))
-            .bg(self.surface(SURFACE, 0.72))
+            .bg(self.surface(colors.surface, 0.72))
             .pl_3()
             .flex()
             .items_center()
             .gap_3()
             .border_b_1()
-            .border_color(rgb(BORDER).alpha(0.65))
+            .border_color(rgb(colors.border).alpha(0.65))
             .child(
                 tool("toggle-sidebar", IconName::PanelLeft, "切换侧栏")
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -946,7 +954,14 @@ impl Desktop {
             )
             .when(
                 matches!(text(&a, "status"), "running" | "initializing"),
-                |row| row.child(div().text_xs().text_color(rgb(MUTED)).child("正在运行")),
+                |row| {
+                    row.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(colors.muted))
+                            .child("正在运行"),
+                    )
+                },
             )
             .child(
                 tool("session-menu", IconName::Ellipsis, "更多操作").dropdown_menu_with_anchor(
@@ -1019,6 +1034,7 @@ impl Desktop {
             .into_any_element()
     }
     fn composer_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = *palette(cx);
         let a = self.current_agent();
         let active = !text(&a, "id").is_empty();
         let draft = self.active_draft();
@@ -1064,11 +1080,13 @@ impl Desktop {
                     .id("composer-box")
                     .p_3()
                     .border_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(rgb(colors.border))
                     .rounded(px(16.))
-                    .bg(self.surface(SURFACE, 0.95))
-                    .drag_over::<ExternalPaths>(|style, _, _, _| {
-                        style.border_color(rgb(GREEN)).bg(rgb(SURFACE).alpha(0.98))
+                    .bg(self.surface(colors.surface, 0.95))
+                    .drag_over::<ExternalPaths>(move |style, _, _, _| {
+                        style
+                            .border_color(rgb(colors.green))
+                            .bg(rgb(colors.surface).alpha(0.98))
                     })
                     .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                         this.drop_images(paths, window, cx)
@@ -1090,7 +1108,7 @@ impl Desktop {
                         row.child(
                             gpui_kit::component::label::Label::new("正在加载模型选项…")
                                 .text_xs()
-                                .text_color(rgb(MUTED)),
+                                .text_color(rgb(colors.muted)),
                         )
                     })
                     .when(!self.state.providers_error.is_empty(), |row| {
@@ -1104,7 +1122,7 @@ impl Desktop {
                                         self.state.providers_error.clone(),
                                     )
                                     .text_xs()
-                                    .text_color(rgb(MUTED)),
+                                    .text_color(rgb(colors.muted)),
                                 )
                                 .child(
                                     Button::new("retry-view-models")
@@ -1188,7 +1206,7 @@ impl Desktop {
                 div()
                     .mt_2()
                     .text_size(rems(11. / 14.))
-                    .text_color(rgb(SUBTLE))
+                    .text_color(rgb(colors.subtle))
                     .child(if a["archivedAt"].is_string() {
                         "会话已归档，可在更多操作中恢复"
                     } else {
@@ -1204,6 +1222,7 @@ impl Desktop {
             .into_any_element()
     }
     pub(super) fn chat_view(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let colors = *palette(cx);
         let sidebar = self.sidebar_view(cx);
         let header = self.header_view(cx);
         let view = cx.entity().downgrade();
@@ -1228,7 +1247,7 @@ impl Desktop {
                     .mt_3()
                     .p_3()
                     .rounded_md()
-                    .bg(rgb(0x382724))
+                    .bg(rgb(colors.error_surface))
                     .flex()
                     .items_center()
                     .gap_2()
@@ -1323,21 +1342,21 @@ impl Desktop {
                                             .items_center()
                                             .justify_center()
                                             .cursor_pointer()
-                                            .bg(rgb(SURFACE).alpha(0.22))
+                                            .bg(rgb(colors.surface).alpha(0.22))
                                             .border_1()
-                                            .border_color(rgb(BORDER).alpha(0.4))
-                                            .text_color(rgb(TEXT).alpha(0.7))
+                                            .border_color(rgb(colors.border).alpha(0.4))
+                                            .text_color(rgb(colors.text).alpha(0.7))
                                             .hover(|button| {
                                                 button
-                                                    .bg(rgb(SURFACE))
-                                                    .border_color(rgb(BORDER))
-                                                    .text_color(rgb(TEXT))
+                                                    .bg(rgb(colors.surface))
+                                                    .border_color(rgb(colors.border))
+                                                    .text_color(rgb(colors.text))
                                             })
                                             .active(|button| {
                                                 button
-                                                    .bg(rgb(HOVER))
-                                                    .border_color(rgb(BORDER))
-                                                    .text_color(rgb(TEXT))
+                                                    .bg(rgb(colors.hover))
+                                                    .border_color(rgb(colors.border))
+                                                    .text_color(rgb(colors.text))
                                             })
                                             .tooltip(|window, cx| {
                                                 gpui_kit::component::tooltip::Tooltip::new(
@@ -1366,7 +1385,7 @@ impl Desktop {
                                     },
                                 )
                                 .text_sm()
-                                .text_color(rgb(MUTED)),
+                                .text_color(rgb(colors.muted)),
                             ),
                         )
                     })
@@ -1377,9 +1396,9 @@ impl Desktop {
                                 .ghost()
                                 .size(px(32.))
                                 .rounded_md()
-                                .bg(self.surface(SURFACE, 0.95))
+                                .bg(self.surface(colors.surface, 0.95))
                                 .border_1()
-                                .border_color(rgb(BORDER))
+                                .border_color(rgb(colors.border))
                                 .accessibility_label("分享会话")
                                 .tooltip("分享会话")
                                 .disabled(
@@ -1404,7 +1423,7 @@ impl Desktop {
                     .child(
                         Icon::new(IconName::Bot)
                             .size(px(32.))
-                            .text_color(rgb(GREEN)),
+                            .text_color(rgb(colors.green)),
                     )
                     .child(
                         div()
@@ -1412,16 +1431,13 @@ impl Desktop {
                             .font_weight(FontWeight::MEDIUM)
                             .child("开始一个新会话"),
                     )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(MUTED))
-                            .child(if self.state.ready {
-                                "选择已有会话，或在工作区中开始新的任务。"
-                            } else {
-                                "先连接你的 Paseo 主机，即可查看和继续任务。"
-                            }),
-                    )
+                    .child(div().text_sm().text_color(rgb(colors.muted)).child(
+                        if self.state.ready {
+                            "选择已有会话，或在工作区中开始新的任务。"
+                        } else {
+                            "先连接你的 Paseo 主机，即可查看和继续任务。"
+                        },
+                    ))
                     .child(
                         Button::new("empty-action")
                             .label(if self.state.ready {
@@ -1478,7 +1494,7 @@ impl Desktop {
                             .child(
                                 Icon::new(IconName::LoaderCircle)
                                     .size(px(14.))
-                                    .text_color(rgb(MUTED)),
+                                    .text_color(rgb(colors.muted)),
                             )
                             .child(self.fork_trigger(
                                 "running-fork".into(),
@@ -1495,9 +1511,9 @@ impl Desktop {
             .size_full()
             .flex()
             .text_size(rems(1.))
-            .text_color(rgb(TEXT))
+            .text_color(rgb(colors.text))
             .when(self.sidebar_visible, |r| r.child(sidebar))
             .child(main);
-        self.background_scene(content)
+        self.background_scene(colors, content)
     }
 }

@@ -542,6 +542,7 @@ impl Desktop {
         boundary: Option<Cursor>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let colors = *palette(cx);
         let view = cx.entity().downgrade();
         let change = view.clone();
         let content = view.clone();
@@ -640,7 +641,7 @@ impl Desktop {
                             menu = menu.child(
                                 Label::new(this.local_error.clone())
                                     .text_xs()
-                                    .text_color(rgb(MUTED)),
+                                    .text_color(rgb(colors.muted)),
                             );
                         }
                         menu.into_any_element()
@@ -720,6 +721,7 @@ impl Desktop {
             .into_any_element()
     }
     pub(super) fn draft_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = *palette(cx);
         let Some(d) = self.active_draft() else {
             return div().into_any_element();
         };
@@ -736,7 +738,7 @@ impl Desktop {
                 .child(
                     Icon::new(IconName::Bot)
                         .size(px(32.))
-                        .text_color(rgb(GREEN)),
+                        .text_color(rgb(colors.green)),
                 )
                 .child(
                     Label::new(if d.project_conversation {
@@ -750,9 +752,13 @@ impl Desktop {
                     r.child(
                         Label::new(text(&d.workspace, "projectDisplayName").to_string())
                             .text_sm()
-                            .text_color(rgb(MUTED)),
+                            .text_color(rgb(colors.muted)),
                     )
-                    .child(Label::new(d.path.clone()).text_xs().text_color(rgb(SUBTLE)))
+                    .child(
+                        Label::new(d.path.clone())
+                            .text_xs()
+                            .text_color(rgb(colors.subtle)),
+                    )
                 })
                 .child(
                     Label::new(if d.attachment.is_some() {
@@ -761,7 +767,7 @@ impl Desktop {
                         "输入任务，开始新的会话。"
                     })
                     .text_sm()
-                    .text_color(rgb(MUTED)),
+                    .text_color(rgb(colors.muted)),
                 )
                 .into_any_element();
         }
@@ -787,7 +793,7 @@ impl Desktop {
                     .child(
                         Label::new("选择主机上的目录，在下方输入任务并发送后创建工作区。")
                             .text_sm()
-                            .text_color(rgb(MUTED)),
+                            .text_color(rgb(colors.muted)),
                     )
                     .child(chrome::field(
                         "主机目录",
@@ -826,7 +832,7 @@ impl Desktop {
                         r.child(
                             Label::new("使用已有目录时，文件改动会与使用同一目录的会话共享。")
                                 .text_xs()
-                                .text_color(rgb(SUBTLE)),
+                                .text_color(rgb(colors.subtle)),
                         )
                     }),
             )
@@ -860,6 +866,7 @@ impl Desktop {
         cx.notify();
     }
     pub(super) fn draft_tabs_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = *palette(cx);
         let workspace = self.current_agent()["workspaceId"].clone();
         let mut row = div().flex().flex_none().items_center().gap_1();
         for d in self.fork_drafts.iter().filter(|d| {
@@ -876,7 +883,7 @@ impl Desktop {
                     .flex()
                     .items_center()
                     .rounded_md()
-                    .when(active, |r| r.bg(rgb(HOVER)))
+                    .when(active, |r| r.bg(rgb(colors.hover)))
                     .child(
                         Button::new(SharedString::from(format!("draft-tab-{id}")))
                             .icon(crate::assets::provider_icon(text(&d.setup, "provider")))

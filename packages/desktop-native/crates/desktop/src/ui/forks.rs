@@ -25,6 +25,7 @@ impl Desktop {
     }
 
     pub(super) fn tabs_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = *palette(cx);
         let current = self.current_agent();
         let visible_ids = self.visible_workspace_tabs(text(&current, "workspaceId"));
         if visible_ids.is_empty()
@@ -44,7 +45,7 @@ impl Desktop {
             .items_center()
             .overflow_x_scroll()
             .border_b_1()
-            .border_color(rgb(BORDER).alpha(0.65))
+            .border_color(rgb(colors.border).alpha(0.65))
             .px_3()
             .gap_1();
         let view = cx.entity().downgrade();
@@ -82,9 +83,9 @@ impl Desktop {
                     .flex()
                     .items_center()
                     .rounded_md()
-                    .when(active, |r| r.bg(rgb(HOVER)))
-                    .drag_over::<TabDrag>(|style, _, _, _| {
-                        style.border_l_2().border_color(rgb(GREEN))
+                    .when(active, |r| r.bg(rgb(colors.hover)))
+                    .drag_over::<TabDrag>(move |style, _, _, _| {
+                        style.border_l_2().border_color(rgb(colors.green))
                     })
                     .on_drag(drag, |drag, _, _, cx| {
                         let label = drag.label.clone();
@@ -139,7 +140,13 @@ impl Desktop {
                         )
                     })
                     .when(running, |r| {
-                        r.child(div().size(px(6.)).mr_1().rounded_full().bg(rgb(0x5caaf6)))
+                        r.child(
+                            div()
+                                .size(px(6.))
+                                .mr_1()
+                                .rounded_full()
+                                .bg(rgb(colors.info)),
+                        )
                     })
                     .child(
                         Button::new(SharedString::from(format!("tab-{id}")))
@@ -351,16 +358,17 @@ struct TabDragPreview {
 }
 
 impl Render for TabDragPreview {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = *palette(cx);
         div()
             .px_2()
             .py_1()
             .rounded_md()
             .border_1()
-            .border_color(rgb(BORDER))
-            .bg(rgb(SURFACE).alpha(0.95))
+            .border_color(rgb(colors.border))
+            .bg(rgb(colors.surface).alpha(0.95))
             .text_xs()
-            .text_color(rgb(TEXT))
+            .text_color(rgb(colors.text))
             .child(self.label.clone())
     }
 }

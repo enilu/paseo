@@ -1,5 +1,6 @@
 //! Async transport and UI-independent client state.
 pub mod appearance;
+pub mod colors;
 pub mod controller;
 pub mod sharing;
 pub mod transport;

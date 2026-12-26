@@ -210,6 +210,7 @@ impl Desktop {
         true
     }
     pub(super) fn pasted_text_chips(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = *palette(cx);
         let items = self.current_pasted_texts();
         if items.is_empty() {
             return div().into_any_element();
@@ -224,8 +225,8 @@ impl Desktop {
                     .px_2()
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(BORDER))
-                    .bg(rgb(HOVER).alpha(0.6))
+                    .border_color(rgb(colors.border))
+                    .bg(rgb(colors.hover).alpha(0.6))
                     .flex()
                     .items_center()
                     .gap_2()
@@ -243,13 +244,13 @@ impl Desktop {
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(TEXT))
+                                    .text_color(rgb(colors.text))
                                     .child(format!("{} 行 · {} 字", item.lines, item.chars)),
                             )
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(MUTED))
+                                    .text_color(rgb(colors.muted))
                                     .max_w(px(200.))
                                     .truncate()
                                     .child(item.preview.clone()),
@@ -441,6 +442,7 @@ impl Desktop {
         cx.notify();
     }
     pub(super) fn completion_popup(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = *palette(cx);
         let Some((trigger, items)) = self.active_completions(cx) else {
             return div().into_any_element();
         };
@@ -455,8 +457,8 @@ impl Desktop {
             .p_1()
             .rounded_md()
             .border_1()
-            .border_color(rgb(BORDER))
-            .bg(self.surface(SURFACE, 0.98))
+            .border_color(rgb(colors.border))
+            .bg(self.surface(colors.surface, 0.98))
             .shadow_md()
             .max_h(px(240.))
             .overflow_y_scrollbar()
@@ -467,7 +469,7 @@ impl Desktop {
                     .px_2()
                     .py_1()
                     .text_xs()
-                    .text_color(rgb(SUBTLE))
+                    .text_color(rgb(colors.subtle))
                     .child(heading),
             );
         for (i, item) in items.into_iter().enumerate() {
@@ -480,8 +482,8 @@ impl Desktop {
                     .py_1()
                     .rounded_sm()
                     .cursor_pointer()
-                    .when(i == selected, |r| r.bg(rgb(HOVER)))
-                    .hover(|r| r.bg(rgb(HOVER)))
+                    .when(i == selected, |r| r.bg(rgb(colors.hover)))
+                    .hover(|r| r.bg(rgb(colors.hover)))
                     .flex()
                     .items_center()
                     .gap_2()
@@ -492,7 +494,7 @@ impl Desktop {
                         div()
                             .flex_none()
                             .text_sm()
-                            .text_color(rgb(TEXT))
+                            .text_color(rgb(colors.text))
                             .child(item.label),
                     )
                     .when(!item.detail.is_empty(), |r| {
@@ -502,7 +504,7 @@ impl Desktop {
                                 .min_w_0()
                                 .truncate()
                                 .text_xs()
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(colors.muted))
                                 .child(item.detail),
                         )
                     }),

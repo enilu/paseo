@@ -34,12 +34,17 @@ impl SettingsSection {
     }
 }
 
-pub(super) fn setting_row(label: &str, description: &str, control: impl IntoElement) -> AnyElement {
+pub(super) fn setting_row(
+    colors: Palette,
+    label: &str,
+    description: &str,
+    control: impl IntoElement,
+) -> AnyElement {
     div()
         .w_full()
         .py_4()
         .border_b_1()
-        .border_color(rgb(BORDER).alpha(0.65))
+        .border_color(rgb(colors.border).alpha(0.65))
         .flex()
         .items_center()
         .gap_5()
@@ -55,7 +60,7 @@ pub(super) fn setting_row(label: &str, description: &str, control: impl IntoElem
                     row.child(
                         div()
                             .text_size(rems(12. / 14.))
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(colors.muted))
                             .child(description.to_string()),
                     )
                 }),
@@ -69,13 +74,14 @@ impl Desktop {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let colors = *palette(cx);
         let current = self.settings_section;
         let mut nav = div()
             .w(px(280.))
             .flex_none()
-            .bg(self.surface(SIDEBAR, 0.82))
+            .bg(self.surface(colors.sidebar, 0.82))
             .border_r_1()
-            .border_color(rgb(BORDER).alpha(0.65))
+            .border_color(rgb(colors.border).alpha(0.65))
             .flex()
             .flex_col()
             .child(
@@ -127,12 +133,12 @@ impl Desktop {
             nav = nav.child(
                 div().px_3().py_1().child(
                     Button::new(id)
-                        .child(sidebar::nav_label(Icon::new(icon), section.title()))
+                        .child(sidebar::nav_label(colors, Icon::new(icon), section.title()))
                         .accessibility_label(section.title())
                         .ghost()
                         .w_full()
                         .justify_start()
-                        .when(current == section, |b| b.bg(rgb(HOVER)))
+                        .when(current == section, |b| b.bg(rgb(colors.hover)))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.settings_section = section;
                             this.notice.clear();
@@ -158,7 +164,7 @@ impl Desktop {
             .child(
                 div()
                     .text_sm()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(colors.muted))
                     .mb_5()
                     .child(current.description()),
             );
@@ -173,7 +179,7 @@ impl Desktop {
                     .p_3()
                     .mb_3()
                     .rounded_md()
-                    .bg(rgb(0x382724))
+                    .bg(rgb(colors.error_surface))
                     .flex()
                     .gap_2()
                     .child(div().flex_1().text_sm().child(error.clone()))
@@ -195,7 +201,7 @@ impl Desktop {
             body = body.child(
                 div()
                     .text_sm()
-                    .text_color(rgb(GREEN))
+                    .text_color(rgb(colors.green))
                     .mb_3()
                     .child(self.notice.clone()),
             );
@@ -206,12 +212,12 @@ impl Desktop {
             SettingsSection::Chat => self.chat_settings(cx),
             SettingsSection::Sharing => self.sharing_settings(cx),
             SettingsSection::General => self.general_settings(cx),
-            SettingsSection::About => self.about_settings(),
+            SettingsSection::About => self.about_settings(colors),
         });
         let page = div()
             .size_full()
             .flex()
-            .text_color(rgb(TEXT))
+            .text_color(rgb(colors.text))
             .text_size(rems(1.))
             .child(nav)
             .child(
@@ -231,13 +237,19 @@ impl Desktop {
             .flex_col()
             .child(
                 TitleBar::new()
-                    .bg(self.surface(SURFACE, 0.72))
+                    .bg(self.surface(colors.surface, 0.72))
                     .child(div().text_sm().child("设置")),
             )
-            .child(div().flex_1().min_h_0().child(self.background_scene(page)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.background_scene(colors, page)),
+            )
             .into_any_element()
     }
     fn connection_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = *palette(cx);
         let tls = self
             .endpoint
             .read(cx)
@@ -251,7 +263,7 @@ impl Desktop {
             .gap_5()
             .child(chrome::field("daemon 地址", Input::new(&self.endpoint)))
             .child(
-                div().mt(-px(10.)).text_xs().text_color(rgb(MUTED)).child(
+                div().mt(-px(10.)).text_xs().text_color(rgb(colors.muted)).child(
                     if tls {"SSL/TLS 已启用（wss://）。安全连接已包含在地址中，无需额外开关。"}else{"SSL/TLS 未启用（ws://）。要使用安全连接，请把地址改成 wss://，并保留 /ws 路径。"},
                 ),
             )
@@ -260,7 +272,7 @@ impl Desktop {
                 div()
                     .mt(-px(10.))
                     .text_xs()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(colors.muted))
                     .child("密码保存在本机 Windows 凭据管理器中，按服务器分别保存。"),
             )
             .child(
@@ -281,7 +293,7 @@ impl Desktop {
                     .child(
                         div()
                             .text_sm()
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(colors.muted))
                             .child(if self.state.status.is_empty() {
                                 "尚未连接".to_string()
                             } else {
@@ -293,17 +305,18 @@ impl Desktop {
                 div()
                     .pt_5()
                     .border_t_1()
-                    .border_color(rgb(BORDER).alpha(0.65))
+                    .border_color(rgb(colors.border).alpha(0.65))
                     .text_sm()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(colors.muted))
                     .child("客户端连接已有的 Paseo 主机。关闭窗口不会停止主机上的任务。"),
             )
             .into_any_element()
     }
     fn sharing_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = *palette(cx);
         div().flex().flex_col().gap_4()
             .child(chrome::field("分享服务地址",Input::new(&self.share_base)))
-            .child(div().text_sm().text_color(rgb(MUTED)).child("填写 HTTP / HTTPS 主机地址，服务需要提供分享网页与 /api/shares。地址按当前服务器单独保存。"))
+            .child(div().text_sm().text_color(rgb(colors.muted)).child("填写 HTTP / HTTPS 主机地址，服务需要提供分享网页与 /api/shares。地址按当前服务器单独保存。"))
             .child(div().flex().justify_end().child(Button::new("save-sharing").label("保存").primary().on_click(cx.listener(|this,_,_,cx|{
                 let base=this.share_base.read(cx).value().trim().to_string();
                 match paseo_native_client::sharing::normalize_base(&base){Ok(base)=>this.settings.host_mut().share_base=base,Err(e)=>{this.local_error=e.to_string();cx.notify();return;}}
@@ -312,10 +325,12 @@ impl Desktop {
             })))).into_any_element()
     }
     fn general_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = *palette(cx);
         div()
             .flex()
             .flex_col()
             .child(setting_row(
+                colors,
                 "启动恢复",
                 "连接上次使用的服务器，并恢复选中的会话。",
                 Checkbox::new("auto-connect")
@@ -331,19 +346,20 @@ impl Desktop {
                 div()
                     .pt_5()
                     .text_sm()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(colors.muted))
                     .child("未发送草稿自动保存在本机 AppData，按服务器和会话隔离。"),
             )
             .into_any_element()
     }
     fn chat_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = *palette(cx);
         let card = || {
             div()
                 .px_4()
                 .rounded_lg()
-                .bg(rgb(SURFACE).alpha(0.94))
+                .bg(rgb(colors.surface).alpha(0.94))
                 .border_1()
-                .border_color(rgb(BORDER).alpha(0.75))
+                .border_color(rgb(colors.border).alpha(0.75))
                 .flex()
                 .flex_col()
         };
@@ -361,11 +377,12 @@ impl Desktop {
             .child(
                 gpui_kit::component::label::Label::new("发送")
                     .text_sm()
-                    .text_color(rgb(MUTED)),
+                    .text_color(rgb(colors.muted)),
             )
             .child(
                 card()
                     .child(setting_row(
+                        colors,
                         "发送快捷键",
                         "",
                         Select::new(&self.chat_shortcut)
@@ -373,6 +390,7 @@ impl Desktop {
                             .accessibility_label("发送快捷键"),
                     ))
                     .child(setting_row(
+                        colors,
                         "默认发送",
                         hint,
                         Select::new(&self.chat_behavior)
@@ -384,12 +402,13 @@ impl Desktop {
                 div().mt_5().child(
                     gpui_kit::component::label::Label::new("详细程度")
                         .text_sm()
-                        .text_color(rgb(MUTED)),
+                        .text_color(rgb(colors.muted)),
                 ),
             )
             .child(
                 card()
                     .child(setting_row(
+                        colors,
                         "始终展开推理过程",
                         "默认情况下完全展开 AI 的思考和推理过程。",
                         Checkbox::new("expand-reasoning")
@@ -403,6 +422,7 @@ impl Desktop {
                             })),
                     ))
                     .child(setting_row(
+                        colors,
                         "聊天显示",
                         "聊天中显示多少智能体的工作。",
                         Select::new(&self.chat_display)
@@ -410,6 +430,7 @@ impl Desktop {
                             .accessibility_label("聊天显示"),
                     ))
                     .child(setting_row(
+                        colors,
                         "聊天大纲",
                         "显示用于在提示词之间跳转的大纲。",
                         Checkbox::new("chat-outline-enabled")
@@ -426,7 +447,7 @@ impl Desktop {
             )
             .into_any_element()
     }
-    fn about_settings(&self) -> AnyElement {
+    fn about_settings(&self, colors: Palette) -> AnyElement {
         let mut rows = div().flex().flex_col().child(
             div()
                 .pb_5()
@@ -436,7 +457,7 @@ impl Desktop {
                 .child(
                     Icon::new(IconName::Bot)
                         .size(px(28.))
-                        .text_color(rgb(GREEN)),
+                        .text_color(rgb(colors.green)),
                 )
                 .child(
                     div()
@@ -447,7 +468,7 @@ impl Desktop {
                         .child(
                             div()
                                 .text_sm()
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(colors.muted))
                                 .child("Rust + GPUI · Windows"),
                         ),
                 ),
@@ -461,9 +482,10 @@ impl Desktop {
             ("协议基线", "Paseo 0.18.2 · 协议版本 1".into()),
         ] {
             rows = rows.child(setting_row(
+                colors,
                 label,
                 "",
-                div().text_sm().text_color(rgb(MUTED)).child(value),
+                div().text_sm().text_color(rgb(colors.muted)).child(value),
             ));
         }
         rows.into_any_element()

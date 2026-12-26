@@ -56,6 +56,7 @@ mod history_view;
 mod layout_settings;
 mod message_attachments;
 mod settings;
+mod theme_settings;
 use conversation::{draft_key, load_drafts, share_base_for};
 use settings::SettingsSection;
 
@@ -299,6 +300,7 @@ impl Desktop {
             };
             error.clear();
         }
+        crate::theme::install(settings.appearance.theme, cx);
         crate::theme::apply_fonts(&settings.appearance.fonts, cx);
         let font_inputs = font_settings::create_inputs(&settings.appearance.fonts, window, cx);
         let font_styles = font_settings::FontStyles::new(&settings.appearance.fonts, cx);
@@ -1048,6 +1050,7 @@ impl Desktop {
     fn reset_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let old = self.settings.appearance.wallpaper.clone();
         self.settings.appearance = Default::default();
+        crate::theme::install(self.settings.appearance.theme, cx);
         self.sync_font_inputs(window, cx);
         self.apply_font_settings(cx);
         self.wallpaper = None;
@@ -1064,6 +1067,7 @@ impl Desktop {
         cx.notify();
     }
     fn appearance_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = *palette(cx);
         let mut top = div().flex().flex_wrap().items_center().gap_4().py_4();
         if let Some(path) = &self.wallpaper {
             top = top.child(
@@ -1075,7 +1079,7 @@ impl Desktop {
                     .relative()
                     .overflow_hidden()
                     .rounded_md()
-                    .bg(rgb(PAGE))
+                    .bg(rgb(colors.page))
                     .child(
                         img(path.clone())
                             .absolute()
@@ -1103,7 +1107,7 @@ impl Desktop {
                 .child(
                     div()
                         .text_sm()
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(colors.muted))
                         .child("支持 20 MB 以内的 PNG、JPEG 或 WebP，图片仅保存在当前设备。"),
                 )
                 .child(
@@ -1137,15 +1141,16 @@ impl Desktop {
         let panel = div()
             .px_4()
             .rounded_lg()
-            .bg(rgb(SURFACE).alpha(0.94))
+            .bg(rgb(colors.surface).alpha(0.94))
             .border_1()
-            .border_color(rgb(BORDER).alpha(0.75))
+            .border_color(rgb(colors.border).alpha(0.75))
             .flex()
             .flex_col()
             .child(top);
         let background =
             panel
                 .child(settings::setting_row(
+                    colors,
                     "窗口透明",
                     "透出 Windows 桌面，文字保持清晰。",
                     Checkbox::new("desktop-transparency")
@@ -1159,6 +1164,7 @@ impl Desktop {
                         })),
                 ))
                 .child(settings::setting_row(
+                    colors,
                     "背景遮罩",
                     &format!(
                         "不透明度 {:.0}% · 数值越低，背景越清晰。",
@@ -1169,6 +1175,7 @@ impl Desktop {
                     ),
                 ))
                 .child(settings::setting_row(
+                    colors,
                     "壁纸强度",
                     &format!(
                         "不透明度 {:.0}%",
@@ -1189,7 +1196,7 @@ impl Desktop {
                             div()
                                 .flex_1()
                                 .text_xs()
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(colors.muted))
                                 .child("支持 PNG、JPEG、WebP，最大 20 MB。图片仅保存在本机。"),
                         )
                         .child(
@@ -1207,6 +1214,7 @@ impl Desktop {
             .flex()
             .flex_col()
             .gap_6()
+            .child(self.theme_settings_view(cx))
             .child(self.font_settings_view(cx))
             .child(self.layout_settings_view(cx))
             .child(div().font_weight(FontWeight::MEDIUM).child("背景"))
@@ -2118,6 +2126,7 @@ impl Desktop {
         }
     }
     fn row(&mut self, index: usize, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let colors = *palette(cx);
         if self.folded_turns.hidden.contains(&index) {
             return div().h_0().into_any_element();
         }
@@ -2135,6 +2144,7 @@ impl Desktop {
                 key.clone(),
                 self.settings.appearance.content_width,
                 self.chat_gutter(),
+                colors,
             )
         {
             return marker;
@@ -2181,16 +2191,16 @@ impl Desktop {
                 r.px_4()
                     .py_3()
                     .rounded(px(16.))
-                    .bg(self.surface(HOVER, 0.86))
+                    .bg(self.surface(colors.hover, 0.86))
             })
             .when(tool, |r| {
-                r.px_1()
-                    .rounded_md()
-                    .when(expanded, |r| r.py(px(4.)).bg(self.surface(SURFACE, 0.65)))
+                r.px_1().rounded_md().when(expanded, |r| {
+                    r.py(px(4.)).bg(self.surface(colors.surface, 0.65))
+                })
             });
         if user {
             content = content.child(self.message_images(&entry.item, cx));
-            content = content.child(self.message_attachments(&entry.item, &key));
+            content = content.child(self.message_attachments(colors, &entry.item, &key));
         }
         if !user && !assistant {
             let title = if kind == "reasoning" {
@@ -2248,7 +2258,7 @@ impl Desktop {
                             .flex_1()
                             .min_w_0()
                             .text_size(rems(1.))
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(colors.muted))
                             .child(title),
                     )
                     .when(!tool || expanded, |row| {
@@ -2314,7 +2324,11 @@ impl Desktop {
             content = content
                 .rounded_md()
                 .border_1()
-                .border_color(rgb(if is_current { GREEN } else { BORDER }));
+                .border_color(rgb(if is_current {
+                    colors.green
+                } else {
+                    colors.border
+                }));
         }
         if assistant {
             content = content.child(self.reply_footer(index, &entry, body, cx));
@@ -2356,6 +2370,7 @@ impl Desktop {
             .into_any_element()
     }
     fn permission_card(&mut self, request: Value, cx: &mut Context<Self>) -> AnyElement {
+        let colors = *palette(cx);
         if text(&request, "kind") == "question" {
             return self.question_card(request, cx);
         }
@@ -2374,9 +2389,9 @@ impl Desktop {
         let mut card = div()
             .p_3()
             .border_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(colors.border))
             .rounded_md()
-            .bg(self.surface(SURFACE, 0.72))
+            .bg(self.surface(colors.surface, 0.72))
             .mb_2()
             .flex()
             .flex_col()
@@ -2390,7 +2405,7 @@ impl Desktop {
             .child(
                 div()
                     .text_sm()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(colors.muted))
                     .child(text(&request, "description").to_string()),
             );
         {
@@ -2398,7 +2413,7 @@ impl Desktop {
                 card = card.child(
                     div()
                         .rounded_md()
-                        .bg(self.surface(PAGE, 0.72))
+                        .bg(self.surface(colors.page, 0.72))
                         .p_3()
                         .text_sm()
                         .child(format!("$ {command}")),
@@ -2407,7 +2422,7 @@ impl Desktop {
                 card = card.child(
                     div()
                         .rounded_md()
-                        .bg(self.surface(PAGE, 0.72))
+                        .bg(self.surface(colors.page, 0.72))
                         .p_3()
                         .text_sm()
                         .child(serde_json::to_string_pretty(&request["input"]).unwrap_or_default()),
@@ -2417,7 +2432,7 @@ impl Desktop {
                 div()
                     .mt_1()
                     .text_sm()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(colors.muted))
                     .child("你想如何继续？（Alt+Y 允许 · Alt+N 拒绝）"),
             );
             let mut actions = div().flex().items_center().flex_wrap().gap_2().mt_1();
@@ -2551,6 +2566,7 @@ impl Desktop {
 
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = *palette(cx);
         let page = if self.settings_page {
             self.settings_view(window, cx)
         } else {
@@ -2757,8 +2773,8 @@ impl Render for Desktop {
                             .max_h_full()
                             .rounded_lg()
                             .border_1()
-                            .border_color(rgb(BORDER))
-                            .bg(rgb(SURFACE))
+                            .border_color(rgb(colors.border))
+                            .bg(rgb(colors.surface))
                             .flex()
                             .flex_col()
                             .on_click(|_, _, cx| cx.stop_propagation())
@@ -2767,7 +2783,7 @@ impl Render for Desktop {
                                     .px_4()
                                     .py_3()
                                     .border_b_1()
-                                    .border_color(rgb(BORDER))
+                                    .border_color(rgb(colors.border))
                                     .flex()
                                     .items_center()
                                     .justify_between()
@@ -2795,7 +2811,7 @@ impl Render for Desktop {
                                     .p_4()
                                     .overflow_y_scrollbar()
                                     .text_sm()
-                                    .text_color(rgb(TEXT))
+                                    .text_color(rgb(colors.text))
                                     .child(gpui_kit::component::label::Label::new(pasted.content)),
                             ),
                     ),
@@ -2836,11 +2852,11 @@ impl Render for Desktop {
             && let Some(card) = self.hover_card.clone()
         {
             let status_color = match card.status.as_str() {
-                "running" => GREEN,
-                "needs_input" => 0xe6b450,
-                "failed" => 0xe5484d,
-                "attention" => 0xe6b450,
-                _ => SUBTLE,
+                "running" => colors.green,
+                "needs_input" => colors.warning,
+                "failed" => colors.error,
+                "attention" => colors.warning,
+                _ => colors.subtle,
             };
             let status_label = match card.status.as_str() {
                 "running" => "运行中",
@@ -2866,11 +2882,11 @@ impl Render for Desktop {
                         .max_w(px(320.))
                         .rounded(px(10.))
                         .border_1()
-                        .border_color(rgb(BORDER))
-                        .bg(rgb(SURFACE).alpha(0.985))
+                        .border_color(rgb(colors.border))
+                        .bg(rgb(colors.surface).alpha(0.985))
                         .shadow_md()
                         .text_sm()
-                        .text_color(rgb(TEXT))
+                        .text_color(rgb(colors.text))
                         .child(
                             div()
                                 .flex()
@@ -2887,14 +2903,14 @@ impl Render for Desktop {
                                     div()
                                         .text_xs()
                                         .flex_none()
-                                        .text_color(rgb(MUTED))
+                                        .text_color(rgb(colors.muted))
                                         .child(status_label),
                                 ),
                         )
                         .when(!card.branch.is_empty(), |c| {
                             c.child(
                                 div()
-                                    .text_color(rgb(MUTED))
+                                    .text_color(rgb(colors.muted))
                                     .truncate()
                                     .child(format!("分支 · {}", card.branch)),
                             )
@@ -2902,7 +2918,7 @@ impl Render for Desktop {
                         .when(!card.detail.is_empty(), |c| {
                             c.child(
                                 div()
-                                    .text_color(rgb(MUTED))
+                                    .text_color(rgb(colors.muted))
                                     .line_height(relative(1.4))
                                     .child(card.detail.clone()),
                             )
@@ -2930,13 +2946,13 @@ fn fence_plain_text(body: &str) -> String {
 }
 
 impl Desktop {
-    fn background_scene(&self, content: gpui::Div) -> AnyElement {
+    fn background_scene(&self, colors: Palette, content: gpui::Div) -> AnyElement {
         let mut scene = div()
             .relative()
             .size_full()
             .overflow_hidden()
             .bg(
-                rgb(PAGE).alpha(if self.settings.appearance.transparent_window {
+                rgb(colors.page).alpha(if self.settings.appearance.transparent_window {
                     0.
                 } else {
                     1.
@@ -2960,7 +2976,7 @@ impl Desktop {
                     .top_0()
                     .left_0()
                     .size_full()
-                    .bg(rgb(PAGE).alpha(
+                    .bg(rgb(colors.page).alpha(
                         self.settings
                             .appearance
                             .backdrop_opacity(self.wallpaper.is_some()),

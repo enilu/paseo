@@ -36,6 +36,7 @@ impl Desktop {
     }
 
     pub(super) fn layout_settings_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = *palette(cx);
         let selected = self.settings.appearance.content_width;
         let choices = gpui_kit::component::button::ButtonGroup::new("content-width-options")
             .outline()
@@ -72,10 +73,11 @@ impl Desktop {
                 div()
                     .px_4()
                     .rounded_lg()
-                    .bg(self.surface(SURFACE, 0.94))
+                    .bg(self.surface(colors.surface, 0.94))
                     .border_1()
-                    .border_color(rgb(BORDER).alpha(0.75))
+                    .border_color(rgb(colors.border).alpha(0.75))
                     .child(settings::setting_row(
+                        colors,
                         "内容宽度",
                         "聊天、消息输入框和 Markdown 预览的宽度。",
                         choices,

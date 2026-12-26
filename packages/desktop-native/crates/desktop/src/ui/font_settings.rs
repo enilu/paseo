@@ -31,7 +31,13 @@ impl FontStyles {
             .text_size(px(fonts.code_font_size))
             .line_height(relative(1.5));
         Self {
-            markdown: gpui_kit::component::text::TextViewStyle::default().code_block(code.clone()),
+            markdown: {
+                let mut style =
+                    gpui_kit::component::text::TextViewStyle::default().code_block(code.clone());
+                style.is_dark = cx.theme().is_dark();
+                style.highlight_theme = cx.theme().highlight_theme.clone();
+                style
+            },
             code,
         }
     }
@@ -81,12 +87,13 @@ impl Desktop {
     }
 
     pub(super) fn font_settings_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = *palette(cx);
         let mut rows = div()
             .px_4()
             .rounded_lg()
-            .bg(self.surface(SURFACE, 0.94))
+            .bg(self.surface(colors.surface, 0.94))
             .border_1()
-            .border_color(rgb(BORDER).alpha(0.75))
+            .border_color(rgb(colors.border).alpha(0.75))
             .flex()
             .flex_col();
         for (index, field) in FontField::ALL.iter().enumerate() {
@@ -106,9 +113,14 @@ impl Desktop {
                     ),
                 )
                 .when(!field.is_family(), |row| {
-                    row.child(div().text_sm().text_color(rgb(MUTED)).child("px"))
+                    row.child(div().text_sm().text_color(rgb(colors.muted)).child("px"))
                 });
-            rows = rows.child(settings::setting_row(field.label(), field.hint(), control));
+            rows = rows.child(settings::setting_row(
+                colors,
+                field.label(),
+                field.hint(),
+                control,
+            ));
         }
         let mut preview = self.settings.appearance.fonts.clone();
         for (index, field) in FontField::ALL.iter().enumerate() {
@@ -121,9 +133,9 @@ impl Desktop {
                 .child(Button::new("reset-fonts").label("恢复默认字体").ghost()
                     .on_click(cx.listener(|this,_,window,cx| this.reset_font_settings(window,cx)))))
             .child(rows)
-            .child(div().id("font-preview").p_4().rounded_lg().bg(self.surface(SURFACE,0.94))
-                .border_1().border_color(rgb(BORDER)).flex().flex_col().gap_3()
-                .child(div().text_sm().text_color(rgb(MUTED)).child("字体预览 · 回车或离开输入框后保存"))
+            .child(div().id("font-preview").p_4().rounded_lg().bg(self.surface(colors.surface,0.94))
+                .border_1().border_color(rgb(colors.border)).flex().flex_col().gap_3()
+                .child(div().text_sm().text_color(rgb(colors.muted)).child("字体预览 · 回车或离开输入框后保存"))
                 .child(div().font_family(ui.clone()).text_size(px(preview.ui_base_font_size))
                     .line_height(relative(1.5)).child("界面预览：会话 · 显示选项 · 设置"))
                 .child(div().font_family(ui).text_size(px(preview.content_font_size))

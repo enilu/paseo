@@ -63,7 +63,8 @@ impl SelectItem for Choice {
             .iter()
             .any(|s| s.to_lowercase().contains(&query))
     }
-    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(&self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let colors = *palette(cx);
         div()
             .h(px(34.))
             .w_full()
@@ -81,7 +82,7 @@ impl SelectItem for Choice {
                 r.child(
                     div()
                         .text_size(rems(11. / 14.))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(colors.muted))
                         .truncate()
                         .child(self.description.clone()),
                 )

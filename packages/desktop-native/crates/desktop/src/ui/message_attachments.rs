@@ -85,7 +85,12 @@ impl Desktop {
         }
     }
 
-    pub(super) fn message_attachments(&self, item: &Value, key: &str) -> AnyElement {
+    pub(super) fn message_attachments(
+        &self,
+        colors: Palette,
+        item: &Value,
+        key: &str,
+    ) -> AnyElement {
         let files = files_for_message(item, &self.settings.endpoint, &self.attachments);
         let mut row = div().flex().flex_wrap().gap_2();
         if !files.is_empty() {
@@ -105,8 +110,8 @@ impl Desktop {
                     .py_2()
                     .rounded(px(8.))
                     .border_1()
-                    .border_color(rgb(BORDER))
-                    .bg(self.surface(SURFACE, 0.85))
+                    .border_color(rgb(colors.border))
+                    .bg(self.surface(colors.surface, 0.85))
                     .flex()
                     .items_center()
                     .gap_2()
@@ -117,7 +122,7 @@ impl Desktop {
                     .child(
                         Icon::new(gpui_kit::assets::IconName::FileText)
                             .size(px(18.))
-                            .text_color(rgb(MUTED)),
+                            .text_color(rgb(colors.muted)),
                     )
                     .child(
                         div()
@@ -137,7 +142,7 @@ impl Desktop {
                                 div()
                                     .text_size(rems(12. / 14.))
                                     .line_height(rems(16. / 14.))
-                                    .text_color(rgb(MUTED))
+                                    .text_color(rgb(colors.muted))
                                     .child(file.subtitle),
                             ),
                     ),

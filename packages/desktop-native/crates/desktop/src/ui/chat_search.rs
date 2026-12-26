@@ -317,6 +317,7 @@ impl Desktop {
         Some(pos == self.chat_search.current)
     }
     pub(super) fn chat_search_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = *palette(cx);
         if !self.chat_search.open {
             return div().into_any_element();
         }
@@ -356,9 +357,9 @@ impl Desktop {
             .px_2()
             .py_1()
             .rounded_md()
-            .bg(self.surface(SURFACE, 0.98))
+            .bg(self.surface(colors.surface, 0.98))
             .border_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(colors.border))
             .shadow_md()
             .flex()
             .items_center()
@@ -376,7 +377,7 @@ impl Desktop {
                     div()
                         .flex_none()
                         .text_xs()
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(colors.muted))
                         .px_1()
                         .child(status),
                 )

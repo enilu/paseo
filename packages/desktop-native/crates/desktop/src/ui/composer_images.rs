@@ -178,6 +178,7 @@ impl Desktop {
         }
     }
     pub(super) fn message_images(&self, item: &Value, cx: &mut Context<Self>) -> AnyElement {
+        let colors = *palette(cx);
         let images = [text(item, "clientMessageId"), text(item, "messageId")]
             .into_iter()
             .filter(|id| !id.is_empty())
@@ -219,7 +220,7 @@ impl Desktop {
             row = row.child(
                 gpui_kit::component::label::Label::new(format!("{} 张图片", images.len()))
                     .text_sm()
-                    .text_color(rgb(MUTED)),
+                    .text_color(rgb(colors.muted)),
             );
         }
         row.into_any_element()
@@ -416,6 +417,7 @@ impl Desktop {
         cx.notify();
     }
     pub(super) fn attachment_chips(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = *palette(cx);
         let key = self.image_key();
         let disabled = self.pending_send.is_some() || self.draft_submitting.is_some();
         let mut row = div().flex().flex_wrap().gap_2().mb_2();
@@ -436,8 +438,8 @@ impl Desktop {
                     .py(px(4.))
                     .rounded(px(8.))
                     .border_1()
-                    .border_color(rgb(BORDER))
-                    .bg(self.surface(SURFACE, 0.9))
+                    .border_color(rgb(colors.border))
+                    .bg(self.surface(colors.surface, 0.9))
                     .max_w(px(260.))
                     .child(
                         div()
@@ -470,12 +472,13 @@ impl Desktop {
             row = row.child(
                 gpui_kit::component::label::Label::new("正在上传附件…")
                     .text_sm()
-                    .text_color(rgb(MUTED)),
+                    .text_color(rgb(colors.muted)),
             );
         }
         row.into_any_element()
     }
     pub(super) fn queue_track(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = *palette(cx);
         let key = self.image_key();
         let items = self.queued_messages.get(&key).cloned().unwrap_or_default();
         let count = items.len();
@@ -515,15 +518,15 @@ impl Desktop {
                     .py(px(6.))
                     .rounded(px(8.))
                     .border_1()
-                    .border_color(rgb(BORDER))
-                    .bg(self.surface(HOVER, 0.85))
+                    .border_color(rgb(colors.border))
+                    .bg(self.surface(colors.hover, 0.85))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .text_sm()
                             .truncate()
-                            .text_color(rgb(TEXT))
+                            .text_color(rgb(colors.text))
                             .child(summary),
                     )
                     .when(count > 1, |row| {
@@ -1153,6 +1156,7 @@ impl Desktop {
         .detach();
     }
     pub(super) fn image_previews(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = *palette(cx);
         let key = self.image_key();
         let disabled = self.pending_send.is_some() || self.draft_submitting.is_some();
         let mut row = div().flex().flex_wrap().gap_2().mb_2();
@@ -1169,7 +1173,7 @@ impl Desktop {
                     .rounded(px(8.))
                     .overflow_hidden()
                     .border_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(rgb(colors.border))
                     .child(
                         div()
                             .id(preview_id)
@@ -1191,7 +1195,7 @@ impl Desktop {
                             .ghost()
                             .size(px(22.))
                             .rounded_full()
-                            .bg(rgb(SURFACE))
+                            .bg(rgb(colors.surface))
                             .absolute()
                             .top_0()
                             .right_0()
@@ -1221,7 +1225,7 @@ impl Desktop {
             row = row.child(
                 gpui_kit::component::label::Label::new("正在读取图片…")
                     .text_sm()
-                    .text_color(rgb(MUTED)),
+                    .text_color(rgb(colors.muted)),
             );
         }
         row.into_any_element()

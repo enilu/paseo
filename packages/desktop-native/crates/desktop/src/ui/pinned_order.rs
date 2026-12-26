@@ -7,17 +7,18 @@ pub(super) struct PinnedDrag {
     pub title: String,
 }
 impl Render for PinnedDrag {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = *palette(cx);
         div()
             .px_3()
             .py_2()
             .w(px(280.))
             .rounded_md()
-            .bg(rgb(SURFACE))
+            .bg(rgb(colors.surface))
             .border_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(colors.border))
             .text_size(rems(1.))
-            .text_color(rgb(TEXT))
+            .text_color(rgb(colors.text))
             .child(self.title.clone())
     }
 }
@@ -28,17 +29,18 @@ pub(super) struct ProjectDrag {
     pub title: String,
 }
 impl Render for ProjectDrag {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = *palette(cx);
         div()
             .px_3()
             .py_2()
             .w(px(280.))
             .rounded_md()
-            .bg(rgb(SURFACE))
+            .bg(rgb(colors.surface))
             .border_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(colors.border))
             .text_size(rems(1.))
-            .text_color(rgb(TEXT))
+            .text_color(rgb(colors.text))
             .child(self.title.clone())
     }
 }

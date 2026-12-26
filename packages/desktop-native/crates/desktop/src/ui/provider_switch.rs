@@ -93,11 +93,18 @@ impl Desktop {
         item: &Value,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let colors = *palette(cx);
         let marker = Marker::from_item(item, &self.state.providers)?;
         let expandable = marker.context.is_some();
         let expanded = expandable && self.detail_overrides.get(&key).copied().unwrap_or(false);
         let toggle = key.clone();
-        let line = || div().flex_1().min_w(px(12.)).h(px(1.)).bg(rgb(BORDER));
+        let line = || {
+            div()
+                .flex_1()
+                .min_w(px(12.))
+                .h(px(1.))
+                .bg(rgb(colors.border))
+        };
         let trigger = Button::new(("provider-switch", index))
             .ghost()
             .small()
@@ -111,7 +118,7 @@ impl Desktop {
                     .items_center()
                     .gap_2()
                     .text_size(rems(13. / 14.))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(colors.muted))
                     .child(Icon::new(gpui_kit::assets::IconName::ArrowRightLeft).size(px(12.)))
                     .child(div().min_w_0().truncate().child(marker.title))
                     .child(
@@ -171,10 +178,10 @@ impl Desktop {
                                     .py_2()
                                     .rounded_md()
                                     .border_1()
-                                    .border_color(rgb(BORDER))
-                                    .bg(self.surface(SURFACE, 0.9))
+                                    .border_color(rgb(colors.border))
+                                    .bg(self.surface(colors.surface, 0.9))
                                     .text_size(rems(12. / 14.))
-                                    .text_color(rgb(MUTED))
+                                    .text_color(rgb(colors.muted))
                                     .flex()
                                     .flex_col()
                                     .gap_1()

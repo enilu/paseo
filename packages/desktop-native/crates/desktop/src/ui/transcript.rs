@@ -119,6 +119,7 @@ impl Desktop {
         body: String,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let colors = *palette(cx);
         let boundary = Cursor {
             epoch: self.state.timeline.epoch.clone(),
             seq: entry.seq_end,
@@ -145,7 +146,7 @@ impl Desktop {
             .flex_wrap()
             .gap_1()
             .text_size(rems(12. / 14.))
-            .text_color(rgb(MUTED))
+            .text_color(rgb(colors.muted))
             .child(
                 Button::new(("copy-reply", index))
                     .icon(IconName::Copy)
@@ -169,13 +170,13 @@ impl Desktop {
                         .child(
                             Icon::new(gpui_kit::assets::IconName::Clock)
                                 .size(px(13.))
-                                .text_color(rgb(SUBTLE)),
+                                .text_color(rgb(colors.subtle)),
                         )
                         .child(
                             Label::new(label)
                                 .id(("reply-timing", index))
                                 .text_size(rems(12. / 14.))
-                                .text_color(rgb(MUTED)),
+                                .text_color(rgb(colors.muted)),
                         ),
                 )
             })

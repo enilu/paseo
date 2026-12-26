@@ -305,6 +305,7 @@ impl Desktop {
         cx.notify();
     }
     pub(super) fn sidebar_archive_form(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = *palette(cx);
         let target = self.sidebar_archive_target.clone().unwrap_or(Value::Null);
         let name = text(&target, "name");
         div()
@@ -318,7 +319,7 @@ impl Desktop {
                 r.child(
                     Label::new("归档还会清理独立工作目录。无法安全清理时会保留目录，并提示原因。")
                         .text_sm()
-                        .text_color(rgb(MUTED)),
+                        .text_color(rgb(colors.muted)),
                 )
             })
             .child(

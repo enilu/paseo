@@ -11,6 +11,23 @@ pub const MAX_WALLPAPER_BYTES: u64 = 20 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+pub enum ThemeChoice {
+    #[default]
+    Dark,
+    Light,
+}
+impl ThemeChoice {
+    pub const ALL: [Self; 2] = [Self::Dark, Self::Light];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dark => "Dark",
+            Self::Light => "Light",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum ContentWidth {
     #[default]
     Default,
@@ -38,6 +55,7 @@ impl ContentWidth {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Appearance {
+    pub theme: ThemeChoice,
     pub content_width: ContentWidth,
     pub fonts: crate::typography::FontSettings,
     pub wallpaper: Option<PathBuf>,
@@ -48,6 +66,7 @@ pub struct Appearance {
 impl Default for Appearance {
     fn default() -> Self {
         Self {
+            theme: ThemeChoice::default(),
             content_width: ContentWidth::default(),
             fonts: Default::default(),
             wallpaper: None,

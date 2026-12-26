@@ -29,18 +29,19 @@ impl Marker {
         key: String,
         width: paseo_native_client::appearance::ContentWidth,
         gutter: Pixels,
+        colors: Palette,
     ) -> AnyElement {
         let icon = if self.loading {
             gpui_kit::component::spinner::Spinner::new()
                 .with_size(px(12.))
-                .color(rgb(MUTED).into())
+                .color(rgb(colors.muted).into())
                 .into_any_element()
         } else {
             Icon::new(gpui_kit::assets::IconName::Scissors)
                 .size(px(12.))
                 .into_any_element()
         };
-        let line = || div().flex_1().h(px(1.)).bg(rgb(BORDER));
+        let line = || div().flex_1().h(px(1.)).bg(rgb(colors.border));
         div()
             .id(SharedString::from(key))
             .w_full()
@@ -54,7 +55,7 @@ impl Marker {
                     .items_center()
                     .gap_2()
                     .text_size(rems(13. / 14.))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(colors.muted))
                     .child(line())
                     .child(icon)
                     .child(self.label())
@@ -77,10 +78,11 @@ impl Rows {
         key: String,
         width: paseo_native_client::appearance::ContentWidth,
         gutter: Pixels,
+        colors: Palette,
     ) -> Option<AnyElement> {
         self.markers
             .get(&index)
-            .map(|marker| marker.render(key, width, gutter))
+            .map(|marker| marker.render(key, width, gutter, colors))
     }
 }
 

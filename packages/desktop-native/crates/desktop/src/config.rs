@@ -226,6 +226,40 @@ impl Settings {
 mod tests {
     use super::*;
     #[test]
+    fn themes_persist_without_resetting_fonts_layout_wallpaper_or_connection() {
+        use paseo_native_client::appearance::{ContentWidth, ThemeChoice};
+        let directory = std::env::var_os("PASEO_NATIVE_TEST_ROOT")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!("theme-settings-{}", uuid::Uuid::new_v4()));
+        let path = directory.join("settings.json");
+        let mut settings = Settings {
+            endpoint: "wss://host.example/ws".into(),
+            ..Default::default()
+        };
+        settings.host_mut().open_tabs = vec!["existing-chat".into()];
+        settings.appearance.content_width = ContentWidth::Wide;
+        settings.appearance.fonts.ui_base_font_size = 17.;
+        settings.appearance.fonts.content_font_size = 19.;
+        settings.appearance.wallpaper = Some(PathBuf::from("background.png"));
+        settings.appearance.background_opacity = 0.6;
+        settings.appearance.transparent_window = true;
+        let mut expected = settings.appearance.clone();
+        for theme in [ThemeChoice::Dark, ThemeChoice::Light, ThemeChoice::Dark] {
+            settings.appearance.theme = theme;
+            settings.save_to(&path).unwrap();
+            let mut restored: Settings =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            restored.appearance.normalize();
+            expected.theme = theme;
+            assert_eq!(restored.appearance, expected);
+            assert_eq!(restored.endpoint, settings.endpoint);
+            assert_eq!(restored.host().open_tabs, ["existing-chat"]);
+        }
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(directory).unwrap();
+    }
+    #[test]
     fn content_width_persists_locally_without_changing_fonts_or_background() {
         use paseo_native_client::appearance::ContentWidth;
         let directory = std::env::var_os("PASEO_NATIVE_TEST_ROOT")

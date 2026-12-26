@@ -293,6 +293,7 @@ impl Desktop {
         }
     }
     pub(super) fn outline_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = *palette(cx);
         if !self.settings.chat.outline {
             return div().into_any_element();
         }
@@ -387,7 +388,11 @@ impl Desktop {
                             .w(px(dot_width))
                             .h(px(if is_hovered { 3.5 } else { 3. }))
                             .rounded_full()
-                            .bg(rgb(if is_active || is_hovered { TEXT } else { MUTED })),
+                            .bg(rgb(if is_active || is_hovered {
+                                colors.text
+                            } else {
+                                colors.muted
+                            })),
                     ),
             );
         }
@@ -416,12 +421,12 @@ impl Desktop {
                     .px_3()
                     .py_2()
                     .rounded_md()
-                    .bg(self.surface(SURFACE, 0.98))
+                    .bg(self.surface(colors.surface, 0.98))
                     .border_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(rgb(colors.border))
                     .shadow_md()
                     .text_sm()
-                    .text_color(rgb(TEXT))
+                    .text_color(rgb(colors.text))
                     .child(preview),
             )
         });

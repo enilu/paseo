@@ -196,6 +196,7 @@ impl Desktop {
             .into_any_element()
     }
     pub(super) fn question_card(&mut self, request: Value, cx: &mut Context<Self>) -> AnyElement {
+        let colors = *palette(cx);
         let id = text(&request, "id").to_owned();
         let pending = self.responding.contains(&id);
         let disabled = pending || !self.state.ready;
@@ -207,9 +208,9 @@ impl Desktop {
             .p_3()
             .mb_2()
             .border_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(colors.border))
             .rounded_md()
-            .bg(self.surface(SURFACE, 0.85))
+            .bg(self.surface(colors.surface, 0.85))
             .flex()
             .flex_col()
             .gap_3()
@@ -243,7 +244,8 @@ impl Desktop {
                         .secondary()
                         .disabled(disabled)
                         .when(index == active, |b| {
-                            b.bg(self.surface(HOVER, 0.95)).border_color(rgb(MUTED))
+                            b.bg(self.surface(colors.hover, 0.95))
+                                .border_color(rgb(colors.muted))
                         })
                         .accessibility_label(format!(
                             "问题 {} / {}：{}",
@@ -285,18 +287,18 @@ impl Desktop {
                 .size(px(14.))
                 .flex_shrink_0()
                 .border_1()
-                .border_color(rgb(if selected { GREEN } else { MUTED }))
+                .border_color(rgb(if selected { colors.green } else { colors.muted }))
                 .when(multi, |r| r.rounded(px(2.)))
                 .when(!multi, |r| r.rounded_full())
                 .flex()
                 .items_center()
                 .justify_center()
                 .when(selected && multi, |r| {
-                    r.bg(rgb(GREEN))
+                    r.bg(rgb(colors.green))
                         .child(Icon::new(IconName::Check).size(px(10.)))
                 })
                 .when(selected && !multi, |r| {
-                    r.child(div().size(px(6.)).rounded_full().bg(rgb(GREEN)))
+                    r.child(div().size(px(6.)).rounded_full().bg(rgb(colors.green)))
                 });
             let mut labels =
                 div()
@@ -312,20 +314,22 @@ impl Desktop {
                         cx,
                     ));
             if !text(option, "description").is_empty() {
-                labels = labels.child(div().text_color(rgb(MUTED)).child(self.question_markdown(
-                    format!("question:{id}:{active}:{option_index}:description"),
-                    text(option, "description"),
-                    false,
-                    cx,
-                )));
+                labels = labels.child(div().text_color(rgb(colors.muted)).child(
+                    self.question_markdown(
+                        format!("question:{id}:{active}:{option_index}:description"),
+                        text(option, "description"),
+                        false,
+                        cx,
+                    ),
+                ));
             }
             if !text(option, "preview").is_empty() {
                 labels = labels.child(
                     div()
                         .p_2()
                         .rounded_sm()
-                        .bg(self.surface(PAGE, 0.8))
-                        .text_color(rgb(MUTED))
+                        .bg(self.surface(colors.page, 0.8))
+                        .text_color(rgb(colors.muted))
                         .child(text(option, "preview").to_owned()),
                 );
             }
@@ -342,7 +346,7 @@ impl Desktop {
                 .px_3()
                 .justify_start()
                 .disabled(disabled)
-                .when(selected, |b| b.bg(self.surface(HOVER, 0.8)))
+                .when(selected, |b| b.bg(self.surface(colors.hover, 0.8)))
                 .accessibility_label(text(option, "label").to_owned())
                 .child(
                     div()

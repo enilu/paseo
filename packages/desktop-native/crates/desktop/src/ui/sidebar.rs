@@ -26,6 +26,7 @@ fn pull_request_checks(pull_request: &Value) -> &str {
 }
 
 fn workspace_metadata(
+    colors: Palette,
     workspace: &Value,
     show_branch: bool,
 ) -> (Option<String>, Option<(&'static str, u32)>) {
@@ -33,9 +34,9 @@ fn workspace_metadata(
         .then(|| text(&workspace["gitRuntime"], "currentBranch").to_owned())
         .filter(|branch| !branch.is_empty());
     let checks = match pull_request_checks(&workspace["githubRuntime"]["pullRequest"]) {
-        "success" => Some(("PR 通过", status_color("attention"))),
-        "failure" => Some(("PR 失败", status_color("failed"))),
-        "pending" => Some(("PR 检查中", status_color("needs_input"))),
+        "success" => Some(("PR 通过", status_color(colors, "attention"))),
+        "failure" => Some(("PR 失败", status_color(colors, "failed"))),
+        "pending" => Some(("PR 检查中", status_color(colors, "needs_input"))),
         _ => None,
     };
     (branch, checks)
@@ -50,26 +51,26 @@ fn initial(title: &str) -> String {
         first.into()
     }
 }
-fn status_color(bucket: &str) -> u32 {
+fn status_color(colors: Palette, bucket: &str) -> u32 {
     match bucket {
-        "needs_input" => 0xdb932e,
-        "failed" => 0xf7796d,
-        "running" => 0x5caaf6,
-        "attention" => 0x35c264,
-        _ => SUBTLE,
+        "needs_input" => colors.attention,
+        "failed" => colors.danger,
+        "running" => colors.info,
+        "attention" => colors.success,
+        _ => colors.subtle,
     }
 }
-pub(super) fn nav_label(icon: Icon, label: &'static str) -> AnyElement {
+pub(super) fn nav_label(colors: Palette, icon: Icon, label: &'static str) -> AnyElement {
     div()
         .w_full()
         .flex()
         .items_center()
         .gap(px(8.))
-        .child(icon.size(px(16.)).text_color(rgb(MUTED)))
+        .child(icon.size(px(16.)).text_color(rgb(colors.muted)))
         .child(label)
         .into_any_element()
 }
-fn identity(row: &Row) -> AnyElement {
+fn identity(colors: Palette, row: &Row) -> AnyElement {
     let mut icon = div()
         .relative()
         .size(px(16.))
@@ -90,21 +91,21 @@ fn identity(row: &Row) -> AnyElement {
             .size(px(12.))
             .rounded_full()
             .border_2()
-            .border_color(rgb(SIDEBAR));
+            .border_color(rgb(colors.sidebar));
         icon = icon.child(if row.status == "running" {
-            badge.border_0().bg(rgb(SIDEBAR)).child(
+            badge.border_0().bg(rgb(colors.sidebar)).child(
                 Spinner::new()
                     .with_size(px(12.))
-                    .color(rgb(status_color(&row.status)).into()),
+                    .color(rgb(status_color(colors, &row.status)).into()),
             )
         } else if row.status == "needs_input" {
-            badge.border_0().bg(rgb(SIDEBAR)).child(
+            badge.border_0().bg(rgb(colors.sidebar)).child(
                 Icon::new(IconName::CircleAlert)
                     .size(px(12.))
-                    .text_color(rgb(status_color(&row.status))),
+                    .text_color(rgb(status_color(colors, &row.status))),
             )
         } else {
-            badge.bg(rgb(status_color(&row.status)))
+            badge.bg(rgb(status_color(colors, &row.status)))
         });
     }
     icon.into_any_element()
@@ -114,13 +115,14 @@ impl Desktop {
         self.new_workspace_draft(window, cx);
     }
     pub(super) fn usage_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = *palette(cx);
         let mut row = div()
             .id("sidebar-usage")
             .w_full()
             .px_3()
             .py(px(8.))
             .border_t_1()
-            .border_color(rgb(BORDER).alpha(0.35))
+            .border_color(rgb(colors.border).alpha(0.35))
             .flex()
             .items_center()
             .gap_3()
@@ -133,17 +135,22 @@ impl Desktop {
                 .child(
                     Icon::new(IconName::Network)
                         .size(px(14.))
-                        .text_color(rgb(MUTED)),
+                        .text_color(rgb(colors.muted)),
                 )
-                .child(div().text_xs().text_color(rgb(MUTED)).child("使用情况"))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(colors.muted))
+                        .child("使用情况"),
+                )
                 .into_any_element();
         }
         for source in &self.state.usage.sources {
             if source.has_error && source.windows.is_empty() {
                 let (icon, color) = if source.needs_manual_refresh {
-                    (IconName::Network, MUTED)
+                    (IconName::Network, colors.muted)
                 } else {
-                    (IconName::CircleAlert, 0xe5484d)
+                    (IconName::CircleAlert, colors.error)
                 };
                 row = row.child(
                     div()
@@ -155,7 +162,7 @@ impl Desktop {
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(colors.muted))
                                 .truncate()
                                 .child(source.label.clone()),
                         ),
@@ -174,11 +181,11 @@ impl Desktop {
                 };
                 let clamped = percent.clamp(0.0, 100.0);
                 let tone = if clamped >= 90.0 {
-                    0xe5484d
+                    colors.error
                 } else if clamped >= 70.0 {
-                    0xe6b450
+                    colors.warning
                 } else {
-                    GREEN
+                    colors.green
                 };
                 let label = if window.short_label.is_empty() {
                     window.label.clone()
@@ -213,7 +220,7 @@ impl Desktop {
                                 .w(px(44.))
                                 .h(px(5.))
                                 .rounded_full()
-                                .bg(rgb(HOVER))
+                                .bg(rgb(colors.hover))
                                 .overflow_hidden()
                                 .child(
                                     div()
@@ -226,7 +233,7 @@ impl Desktop {
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(colors.muted))
                                 .flex_none()
                                 .child(format!(
                                     "{:.0}%{}",
@@ -244,6 +251,7 @@ impl Desktop {
         row.into_any_element()
     }
     pub(super) fn sidebar_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = *palette(cx);
         let prefs = self.settings.host();
         let rows = self.visible_sidebar(cx);
         let count = rows.len();
@@ -256,7 +264,7 @@ impl Desktop {
             .h_full()
             .flex()
             .flex_col()
-            .bg(self.surface(SIDEBAR, 0.82))
+            .bg(self.surface(colors.sidebar, 0.82))
             .child(
                 div()
                     .px(px(8.))
@@ -267,7 +275,7 @@ impl Desktop {
                     .gap(px(2.))
                     .child(
                         Button::new("new-workspace")
-                            .child(nav_label(Icon::new(IconName::Plus), "新建工作区"))
+                            .child(nav_label(colors, Icon::new(IconName::Plus), "新建工作区"))
                             .accessibility_label("新建工作区")
                             .ghost()
                             .h(px(28.))
@@ -280,7 +288,7 @@ impl Desktop {
                     )
                     .child(
                         Button::new("search-sidebar")
-                            .child(nav_label(Icon::new(IconName::Search), "搜索"))
+                            .child(nav_label(colors, Icon::new(IconName::Search), "搜索"))
                             .accessibility_label("搜索")
                             .ghost()
                             .h(px(28.))
@@ -299,6 +307,7 @@ impl Desktop {
                     .child(
                         Button::new("archived-sidebar")
                             .child(nav_label(
+                                colors,
                                 Icon::new(gpui_kit::assets::IconName::Archive),
                                 "已归档会话",
                             ))
@@ -307,7 +316,7 @@ impl Desktop {
                             .h(px(28.))
                             .w_full()
                             .justify_start()
-                            .when(self.show_archived, |b| b.bg(rgb(HOVER)))
+                            .when(self.show_archived, |b| b.bg(rgb(colors.hover)))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_archived = !this.show_archived;
                                 cx.notify();
@@ -410,13 +419,18 @@ impl Desktop {
                             .py_2()
                             .rounded_md()
                             .border_1()
-                            .border_color(rgb(BORDER))
-                            .bg(rgb(HOVER))
+                            .border_color(rgb(colors.border))
+                            .bg(rgb(colors.hover))
                             .flex()
                             .items_center()
                             .justify_between()
                             .gap_2()
-                            .child(div().text_xs().text_color(rgb(TEXT)).child("已归档会话"))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(colors.text))
+                                    .child("已归档会话"),
+                            )
                             .child(
                                 Button::new("undo-sidebar-archive")
                                     .label("撤销")
@@ -439,7 +453,7 @@ impl Desktop {
                     .h(px(44.))
                     .px_3()
                     .border_t_1()
-                    .border_color(rgb(BORDER).alpha(0.5))
+                    .border_color(rgb(colors.border).alpha(0.5))
                     .flex()
                     .items_center()
                     .gap_2()
@@ -465,7 +479,7 @@ impl Desktop {
                         div()
                             .flex_1()
                             .text_xs()
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(colors.muted))
                             .child(if self.stress {
                                 "离线预览"
                             } else if self.state.ready {
@@ -502,9 +516,14 @@ impl Desktop {
                     .cursor_col_resize()
                     .border_r_1()
                     .border_color(
-                        rgb(if self.sidebar_resizing { GREEN } else { BORDER }).alpha(0.5),
+                        rgb(if self.sidebar_resizing {
+                            colors.green
+                        } else {
+                            colors.border
+                        })
+                        .alpha(0.5),
                     )
-                    .hover(|s| s.border_color(rgb(GREEN)))
+                    .hover(|s| s.border_color(rgb(colors.green)))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
@@ -524,6 +543,7 @@ impl Desktop {
             .into_any_element()
     }
     fn sidebar_row(&self, row: Row, cx: &mut Context<Self>) -> AnyElement {
+        let colors = *palette(cx);
         if row.kind == Kind::Section {
             if row.id == "pinned" {
                 let collapsed = self.settings.host().pinned_collapsed;
@@ -545,7 +565,7 @@ impl Desktop {
                             .items_center()
                             .gap_1()
                             .text_size(rems(12. / 14.))
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(colors.muted))
                             .child("已置顶")
                             .child(
                                 Icon::new(if collapsed {
@@ -574,7 +594,7 @@ impl Desktop {
                 .flex()
                 .items_center()
                 .text_size(rems(12. / 14.))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(colors.muted))
                 .child(row.title)
                 .into_any_element();
         }
@@ -589,7 +609,7 @@ impl Desktop {
             .flatten();
         let (branch, checks) = metadata
             .map(|workspace| {
-                workspace_metadata(workspace, self.settings.host().sidebar_show_branch)
+                workspace_metadata(colors, workspace, self.settings.host().sidebar_show_branch)
             })
             .unwrap_or_default();
         let hover_group = SharedString::from(format!("sidebar-hover-{}", row.id));
@@ -618,7 +638,7 @@ impl Desktop {
                             .items_center()
                             .justify_center()
                             .group_hover(hover_group.clone(), |r| r.opacity(0.))
-                            .child(identity(&row)),
+                            .child(identity(colors, &row)),
                     )
                     .child(
                         div()
@@ -636,31 +656,31 @@ impl Desktop {
                                     IconName::ChevronRight
                                 })
                                 .size(px(14.))
-                                .text_color(rgb(MUTED)),
+                                .text_color(rgb(colors.muted)),
                             ),
                     ),
             );
         } else if kind == Kind::Workspace && row.pinned {
-            leading = leading.child(identity(&row));
+            leading = leading.child(identity(colors, &row));
         } else if kind == Kind::Workspace || kind == Kind::Agent {
             leading = leading.child(if row.status == "needs_input" {
                 Icon::new(IconName::CircleAlert)
                     .size(px(14.))
-                    .text_color(rgb(status_color(&row.status)))
+                    .text_color(rgb(status_color(colors, &row.status)))
                     .into_any_element()
             } else if row.status == "running" {
                 Spinner::new()
                     .with_size(px(12.))
-                    .color(rgb(status_color(&row.status)).into())
+                    .color(rgb(status_color(colors, &row.status)).into())
                     .into_any_element()
             } else {
                 div()
                     .size(px(6.))
                     .rounded_full()
                     .bg(rgb(if row.status == "done" || row.status.is_empty() {
-                        SUBTLE
+                        colors.subtle
                     } else {
-                        status_color(&row.status)
+                        status_color(colors, &row.status)
                     }))
                     .into_any_element()
             });
@@ -705,7 +725,11 @@ impl Desktop {
                                     .truncate()
                                     .text_size(rems(1.))
                                     .line_height(rems(18. / 14.))
-                                    .text_color(rgb(if active { TEXT } else { MUTED }))
+                                    .text_color(rgb(if active {
+                                        colors.text
+                                    } else {
+                                        colors.muted
+                                    }))
                                     .child(row.title.clone()),
                             )
                             .when_some(branch, |column, branch| {
@@ -714,7 +738,7 @@ impl Desktop {
                                         .truncate()
                                         .text_size(rems(11. / 14.))
                                         .line_height(rems(12. / 14.))
-                                        .text_color(rgb(MUTED))
+                                        .text_color(rgb(colors.muted))
                                         .child(branch),
                                 )
                             }),
@@ -796,7 +820,7 @@ impl Desktop {
             .flex()
             .items_center()
             .rounded(px(8.))
-            .when(active, |r| r.bg(rgb(HOVER)))
+            .when(active, |r| r.bg(rgb(colors.hover)))
             .pl(px(row.depth as f32 * 12.))
             .child(main);
         if (kind == Kind::Workspace || kind == Kind::Agent) && self.sidebar_rename.is_none() {
@@ -904,7 +928,7 @@ impl Desktop {
                         .left_0()
                         .right_0()
                         .h(px(2.))
-                        .bg(rgb(GREEN))
+                        .bg(rgb(colors.green))
                         .when(*before, |line| line.top_0())
                         .when(!*before, |line| line.bottom_0()),
                 );
@@ -939,7 +963,7 @@ impl Desktop {
                             .left_0()
                             .right_0()
                             .h(px(2.))
-                            .bg(rgb(GREEN))
+                            .bg(rgb(colors.green))
                             .when(*before, |line| line.top_0())
                             .when(!*before, |line| line.bottom_0()),
                     );
@@ -1045,14 +1069,35 @@ mod tests {
             ("pending", "PR 检查中"),
         ] {
             let workspace = json!({"gitRuntime":{"currentBranch":"feature/long-name"},"githubRuntime":{"pullRequest":{"checksStatus":status}}});
-            let hidden = super::workspace_metadata(&workspace, false);
-            let shown = super::workspace_metadata(&workspace, true);
+            let hidden = super::workspace_metadata(
+                paseo_native_client::colors::Palette::for_theme(
+                    paseo_native_client::appearance::ThemeChoice::Dark,
+                ),
+                &workspace,
+                false,
+            );
+            let shown = super::workspace_metadata(
+                paseo_native_client::colors::Palette::for_theme(
+                    paseo_native_client::appearance::ThemeChoice::Dark,
+                ),
+                &workspace,
+                true,
+            );
             assert_eq!(hidden.0, None);
             assert_eq!(shown.0.as_deref(), Some("feature/long-name"));
             assert_eq!(hidden.1, shown.1);
             assert_eq!(hidden.1.unwrap().0, label);
         }
-        assert_eq!(super::workspace_metadata(&json!({}), true), (None, None));
+        assert_eq!(
+            super::workspace_metadata(
+                paseo_native_client::colors::Palette::for_theme(
+                    paseo_native_client::appearance::ThemeChoice::Dark
+                ),
+                &json!({}),
+                true
+            ),
+            (None, None)
+        );
     }
     #[test]
     fn detailed_pr_checks_outrank_the_summary() {
