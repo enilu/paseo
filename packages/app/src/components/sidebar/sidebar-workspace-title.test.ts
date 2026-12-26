@@ -1,8 +1,42 @@
-import { describe, expect, it } from "vitest";
+import { i18n } from "@/i18n/i18next";
+import { describe, expect, it, vi } from "vitest";
+import { titleInitial } from "@/utils/title-initial";
 import {
   resolveSidebarWorkspaceAccessibilityLabel,
   resolveSidebarWorkspacePrimaryLabel,
 } from "@/components/sidebar/sidebar-workspace-title";
+
+describe("sidebar title initials", () => {
+  it.each([
+    ["  资质证书屏蔽", "资"],
+    ["strata维护", "S"],
+    ["7054715400税小盾", "7"],
+    ["🧑🏽‍💻 Review", "🧑🏽‍💻"],
+    ["🇨🇳 发布", "🇨🇳"],
+    ["1️⃣ Task", "1️⃣"],
+    ["e\u0301clair", "é"],
+    ["ßeta", "ß"],
+    [" \n\t", "?"],
+  ])("shows the first visible character of %j", (title, expected) => {
+    expect(titleInitial(title)).toBe(expected);
+  });
+
+  it("keeps emoji intact on native runtimes without Intl.Segmenter", async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(Intl, "Segmenter")!;
+    Object.defineProperty(Intl, "Segmenter", { value: undefined, configurable: true });
+    vi.resetModules();
+    try {
+      const { titleInitial: nativeInitial } = await import("@/utils/title-initial");
+      expect(nativeInitial("🧑🏽‍💻 Review")).toBe("🧑🏽‍💻");
+      expect(nativeInitial("🇨🇳 发布")).toBe("🇨🇳");
+      expect(nativeInitial("1️⃣ Task")).toBe("1️⃣");
+      expect(nativeInitial("e\u0301clair")).toBe("é");
+    } finally {
+      Object.defineProperty(Intl, "Segmenter", descriptor);
+      vi.resetModules();
+    }
+  });
+});
 
 describe("resolveSidebarWorkspacePrimaryLabel", () => {
   it("uses the workspace name in title mode", () => {
@@ -39,6 +73,7 @@ describe("resolveSidebarWorkspaceAccessibilityLabel", () => {
       workspace: { name: "Investigate search", currentBranch: "fix/search", statusBucket: "done" },
       workspaceTitleSource: "title",
       hostBadgeLabel: "Build host",
+      t: i18n.t,
     });
 
     expect(label).toBe("Investigate search, Build host");
@@ -56,6 +91,7 @@ describe("resolveSidebarWorkspaceAccessibilityLabel", () => {
       hostBadgeLabel: "Build host",
       pullRequestLabel: "Pull request 42",
       serviceLabel: "Service web running",
+      t: i18n.t,
     });
 
     expect(label).toBe(
@@ -69,6 +105,7 @@ describe("resolveSidebarWorkspaceAccessibilityLabel", () => {
       workspaceTitleSource: "title",
       leadingProjectName: "Search project",
       hostBadgeLabel: "Build host",
+      t: i18n.t,
     });
 
     expect(label).toBe("Search project, Investigate search, Build host");

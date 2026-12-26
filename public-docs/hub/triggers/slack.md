@@ -1,53 +1,81 @@
 ---
 title: Slack triggers
-description: Configure Slack mentions as Hub triggers and route them into durable workflows.
+description: Start Hub agents from Slack channel and thread mentions and reply in thread.
 nav: Slack
-order: 66
+order: 67
 category: Hub
 ---
 
 # Slack triggers
 
-## Events
+`slack.mention` fires when someone mentions the bot in a Slack channel or thread where the bot is present. Direct messages, slash commands, and interactive components do not fire this event.
 
-| `on`            | Fires when                                                |
-| --------------- | --------------------------------------------------------- |
-| `slack.mention` | The bot is mentioned in a channel it has been invited to. |
+First connect a Slack workspace under **Integrations** (or configure a [Slack app](/docs/hub/self-hosting/slack-app) on a self-hosted Hub) and invite the bot to the channels it watches.
 
-The mention is required. Direct messages, slash commands, and interactive components do not produce this trigger.
-
-## Filters
-
-Slack filters use IDs, not display names:
+`.paseo/triggers/slack-help.yml`:
 
 ```yaml
-filters:
-  workspace: T01234567
-  channels: [C01234567]
-  from_users: [U01234567]
-  pattern: "repo="
+name: slack-help
+on:
+  slack.mention:
+    connection: acme-slack
+    filters:
+      workspace: T01234567
+      channels: [C01234567]
+      from_users: [U01234567]
+run:
+  target:
+    daemon: devbox
+    cwd: /workspace/project
+  agent:
+    provider: codex
+    mode: full-access
+  continuation:
+    mode: conversation
+  max_runtime: 30m
+  idle_timeout: 5m
+  prompt: |
+    Answer the request using reply, then call finish_execution.
+
+    <user-prompt>
+    ${{ paseo.prompt }}
+    </user-prompt>
+  outputs:
+    slack.reply:
+      max: 1
+      required: true
 ```
 
-`from_users` matches the author's Slack user id. `workspace` is the team id. `channels` matches the channel id. `pattern` (or `contains`) matches the start of the text after the mention. All filters must pass.
+## Filters and prompt text
 
-## Invocation
+Slack filters use IDs, not display names or connection slugs. All filters compose with AND:
 
-Put leading inputs directly after the mention:
+- `from_users` is required and matches the sender's Slack member ID.
+- `workspace` matches the Slack team ID and `channels` limits which channels can trigger the run.
+- `pattern` requires a prefix after the mention (`contains` is its legacy alias with the same prefix behavior).
+
+`${{ paseo.prompt }}` contains the full message. Hub parses leading `key=value` tokens after the mention for inputs you declare. If you declare `inputs.repo`, use `${{ paseo.inputs.repo }}` in `run.prompt` to insert its value.
 
 ```text
-@Paseo repo=project agent=claude investigate the failed sync
+@Paseo repo=project investigate the failed sync
 ```
 
-Hub consumes only declared consecutive headers and passes `investigate the failed sync` as `${{ paseo.prompt }}`. See [Hub workflows](/docs/hub/workflows) for input types, defaults, choices, and rejection behavior.
+Include `${{ paseo.context }}` in `run.prompt` to pass the Slack thread history and execution-scoped attachment descriptors as JSON.
 
-## Replies and workflow shape
+## Replies and continuation
 
-Put the reply capability on a step:
+Hub posts replies in the triggering Slack thread. A channel message starts a thread, and a reply inside a thread stays in that thread. Follow-up mentions in the same thread continue the same agent by default.
 
-```yaml
-allow_outputs:
-  - type: slack.reply
-    max: 5
-```
+Slack triggers automatically grant the `reply` tool (`slack.reply`). Declare `run.outputs.slack.reply` when you want to cap `max` replies or set `required: true`. When Hub runs over HTTPS, replies include an **Open in Paseo** link.
 
-The reply is posted in the triggering thread. A root message gets a new thread; a threaded message stays in that thread. Use the shared [workflow examples](/docs/hub/configuration/examples) for complete configurations.
+To read or post to Slack channels from a schedule, webhook, or another trigger, use [Integration tools](/docs/hub/tools). To give the agent repository access, add a [`run.github` block](/docs/hub/github).
+
+## Find your Slack IDs
+
+| Filter       | Where to copy it                                                                           |
+| ------------ | ------------------------------------------------------------------------------------------ |
+| `workspace`  | Open Slack in a browser. The team ID is the `T...` segment of the URL.                     |
+| `from_users` | Open your avatar, then **Profile**, then **⋮**, then **Copy member ID** (starts with `U`). |
+| `channels`   | Open the channel name, then **About**. The channel ID is at the bottom (starts with `C`).  |
+
+`paseo hub init` reads the Slack connection automatically and prompts only for your member ID.

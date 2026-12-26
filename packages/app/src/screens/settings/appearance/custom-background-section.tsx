@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Alert, Text, TextInput, View } from "react-native";
+import { Text, View } from "react-native";
 import { Image } from "expo-image";
 import { ImagePlus, Trash2 } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
+import { Alert } from "@/components/ui/alert";
+import { EditingTextInput as TextInput } from "@/components/ui/text-input";
 import {
   MAX_BACKGROUND_BLUR,
   MAX_BACKGROUND_OPACITY,
   MIN_BACKGROUND_BLUR,
   MIN_BACKGROUND_OPACITY,
+  type CustomBackgroundFile,
   validateCustomBackgroundFile,
 } from "@/custom-background/model";
 import { useCustomBackground } from "@/custom-background/context";
@@ -20,7 +23,7 @@ import {
 } from "@/custom-background/service";
 import { useFilePicker } from "@/hooks/use-file-picker";
 import { useAppSettings } from "@/hooks/use-settings";
-import { SettingsSection } from "@/screens/settings/settings-section";
+import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { settingsStyles } from "@/styles/settings";
 import type { Theme } from "@/styles/theme";
 
@@ -45,6 +48,7 @@ export function CustomBackgroundSection() {
     [backgroundUrl],
   );
   const [isSaving, setIsSaving] = useState(false);
+  const [backgroundError, setError] = useState<string | null>(null);
   const [opacityDraft, setOpacityDraft] = useState(
     String(Math.round(settings.backgroundOpacity * 100)),
   );
@@ -58,6 +62,7 @@ export function CustomBackgroundSection() {
   }, [settings.backgroundBlur]);
 
   const handleChoose = useCallback(async () => {
+    setError(null);
     setIsSaving(true);
     try {
       const files = await pickFiles();
@@ -65,40 +70,40 @@ export function CustomBackgroundSection() {
       if (!file) {
         return;
       }
-      const validationError = validateCustomBackgroundFile(file);
+      const backgroundFile: CustomBackgroundFile = {
+        fileName: file.fileName,
+        mimeType: file.mimeType,
+        bytes: await file.readBytes(),
+      };
+      const validationError = validateCustomBackgroundFile(backgroundFile);
       if (validationError) {
-        Alert.alert(
-          t("settings.appearance.background.errorTitle"),
-          t(`settings.appearance.background.errors.${validationError}`),
-        );
+        setError(t(`settings.appearance.background.errors.${validationError}`));
         return;
       }
       const previousAttachment = settings.customBackground;
-      const attachment = await saveCustomBackground(file);
+      const attachment = await saveCustomBackground(backgroundFile);
       await updateSettings({ customBackground: attachment });
       await removeReplacedCustomBackground(previousAttachment, attachment);
     } catch (error) {
       console.error("[CustomBackground] Failed to save background", error);
-      Alert.alert(
-        t("settings.appearance.background.errorTitle"),
-        t("settings.appearance.background.errors.saveFailed"),
-      );
+      setError(t("settings.appearance.background.errors.saveFailed"));
     } finally {
       setIsSaving(false);
     }
   }, [pickFiles, settings.customBackground, t, updateSettings]);
 
   const handleRemove = useCallback(async () => {
+    setError(null);
+    setIsSaving(true);
     const attachment = settings.customBackground;
     try {
       await updateSettings({ customBackground: null });
       await removeCustomBackground(attachment);
     } catch (error) {
       console.error("[CustomBackground] Failed to remove background", error);
-      Alert.alert(
-        t("settings.appearance.background.errorTitle"),
-        t("settings.appearance.background.errors.removeFailed"),
-      );
+      setError(t("settings.appearance.background.errors.removeFailed"));
+    } finally {
+      setIsSaving(false);
     }
   }, [settings.customBackground, t, updateSettings]);
 
@@ -135,6 +140,9 @@ export function CustomBackgroundSection() {
 
   return (
     <SettingsSection title={t("settings.appearance.background.title")}>
+      {backgroundError ? (
+        <Alert variant="error" description={backgroundError} testID="custom-background-error" />
+      ) : null}
       <View style={settingsStyles.card}>
         <View style={styles.previewRow}>
           <View style={styles.previewFrame}>
@@ -168,7 +176,13 @@ export function CustomBackgroundSection() {
                   : t("settings.appearance.background.choose")}
               </Button>
               {settings.customBackground ? (
-                <Button size="sm" variant="ghost" leftIcon={Trash2} onPress={handleRemove}>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  leftIcon={Trash2}
+                  disabled={isSaving}
+                  onPress={handleRemove}
+                >
                   {t("settings.appearance.background.remove")}
                 </Button>
               ) : null}
@@ -188,7 +202,8 @@ export function CustomBackgroundSection() {
               </View>
               <View style={styles.numericField}>
                 <TextInput
-                  value={opacityDraft}
+                  key={`opacity-${settings.backgroundOpacity}`}
+                  initialValue={opacityDraft}
                   onChangeText={handleOpacityDraftChange}
                   onBlur={commitOpacity}
                   onSubmitEditing={commitOpacity}
@@ -210,7 +225,8 @@ export function CustomBackgroundSection() {
               </View>
               <View style={styles.numericField}>
                 <TextInput
-                  value={blurDraft}
+                  key={`blur-${settings.backgroundBlur}`}
+                  initialValue={blurDraft}
                   onChangeText={handleBlurDraftChange}
                   onBlur={commitBlur}
                   onSubmitEditing={commitBlur}

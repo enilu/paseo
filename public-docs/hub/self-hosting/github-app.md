@@ -1,80 +1,64 @@
 ---
 title: GitHub for Hub
-description: Create the GitHub App your Hub uses, install it, and connect it to an organization.
+description: Create the GitHub App your self-hosted Hub uses for repository access and event triggers.
 nav: GitHub App
-order: 74
+order: 78
 category: Hub
 ---
 
 # GitHub for Hub
 
-Hub talks to GitHub through a GitHub App you own. One App serves your whole Hub; each account or organization that installs it becomes a connection.
+A self-hosted Hub talks to GitHub through a GitHub App you create and own. One App serves the Hub instance, and each account or organization that installs it becomes a connection under **Integrations**.
 
-## Create the App
+Open **Apps → GitHub**. Hub shows the exact callback URLs, required repository permissions, subscribed events, and fields to copy back from GitHub. Hub verifies the App before saving it.
 
-Go to **Settings → Developer settings → GitHub Apps → New GitHub App** on the account that should own it.
+## Public URL requirements
 
-Replace `hub.example.com` with your `PASEO_HUB_APP_URL`.
+Repository access and App installation work without a webhook. GitHub event triggers require a [public HTTPS address](/docs/hub/self-hosting#public-addresses) so GitHub can deliver webhooks.
 
-| Setting            | Value                                                      |
-| ------------------ | ---------------------------------------------------------- |
-| Homepage URL       | `https://hub.example.com`                                  |
-| Callback URL       | `https://hub.example.com/api/integrations/github/callback` |
-| Setup URL          | `https://hub.example.com/api/integrations/github/setup`    |
-| Redirect on update | on                                                         |
-| Webhook URL        | `https://hub.example.com/webhook`                          |
-| Webhook secret     | a value you generate                                       |
+On a local HTTP Hub, **Apps → GitHub** lets you configure repository access and marks event webhooks unavailable. Reopen Hub at its public HTTPS origin after setting `PASEO_HUB_APP_URL` to add the webhook secret and events.
 
-Repository permissions:
+GitHub calls these Hub URLs:
 
-| Permission    | Access       | Why                                       |
-| ------------- | ------------ | ----------------------------------------- |
-| Contents      | Read & write | Read `.paseo/hub.yml`, let agents push    |
-| Issues        | Read & write | Read comments, add reactions              |
-| Pull requests | Read & write | Read review comments, let agents open PRs |
-| Metadata      | Read         | Required by GitHub                        |
+| Setting      | Hub URL                                                |
+| ------------ | ------------------------------------------------------ |
+| Homepage URL | `<PASEO_HUB_APP_URL>`                                  |
+| Callback URL | `<PASEO_HUB_APP_URL>/api/integrations/github/callback` |
+| Setup URL    | `<PASEO_HUB_APP_URL>/api/integrations/github/setup`    |
+| Webhook URL  | `<PASEO_HUB_APP_URL>/webhook`                          |
 
-Subscribe to events:
+Keep GitHub SSL verification enabled.
 
-- Issue comment
-- Issues
-- Pull request review
-- Pull request review comment
-- Push
+## Subscribe to GitHub events
 
-Push is what makes configuration sync work. Without it, Hub never learns that `.paseo/hub.yml` changed.
+Under **Subscribe to events**, select **Issue comment**, **Issues**, **Pull requests**, **Pull request review**, **Pull request review comment**, and **Push**. **Pull requests** is required for `github.pull_request_created`, `github.pull_request_ready_for_review`, `github.pull_request_synchronized`, and `github.pull_request_label_added`.
 
-## Configure Hub
+## Connect repositories
 
-From the App's settings page, collect:
+After Hub verifies the App, choose **Connect GitHub** and select the account or organization and repositories the App can access. Start the installation from Hub rather than GitHub so the round trip binds the installation to the active Hub organization.
 
-| Value                     | Environment variable       |
-| ------------------------- | -------------------------- |
-| App ID                    | `GITHUB_APP_ID`            |
-| The slug in the App's URL | `GITHUB_APP_SLUG`          |
-| Client ID                 | `GITHUB_APP_CLIENT_ID`     |
-| A generated client secret | `GITHUB_APP_CLIENT_SECRET` |
-| A generated private key   | `GITHUB_APP_PRIVATE_KEY`   |
-| The webhook secret        | `GITHUB_WEBHOOK_SECRET`    |
+The connection appears under **Integrations** with a slug derived from the account name, such as `acme-github`. You can connect multiple GitHub installations to one Hub organization.
 
-The private key downloads as a PEM file. Pass its contents in `GITHUB_APP_PRIVATE_KEY`, or its path in `GITHUB_APP_PRIVATE_KEY_PATH`.
+A connected GitHub installation provides two things:
 
-Restart Hub. GitHub should now show as **Ready** in Connections.
+- Event triggers for issues, pull requests, comments, reviews, and pushes. See [GitHub triggers](/docs/hub/triggers/github).
+- Scoped installation tokens for triggers that declare a [`run.github` block](/docs/hub/github).
 
-## Connect
+An authenticated `gh` CLI on your daemon does not configure Hub's GitHub integration.
 
-Open **Connections → GitHub → Connect**. Hub sends you to GitHub to install the App, then binds the installation to your organization.
+## Configure from environment
 
-Start from Hub, not from GitHub's own install button. GitHub only calls the setup URL when an installation is created or changed, so installing directly can leave you on a settings page with nothing bound.
+Deployments that keep app secrets outside Hub can set these environment variables:
 
-The connection appears with a slug derived from the account: an installation on `getpaseo` becomes `getpaseo-github`. That slug is how configuration names this connection.
+```dotenv
+GITHUB_APP_ID=
+GITHUB_APP_SLUG=
+GITHUB_APP_CLIENT_ID=
+GITHUB_APP_CLIENT_SECRET=
+GITHUB_APP_PRIVATE_KEY=
+GITHUB_WEBHOOK_SECRET=
+```
 
-Connect as many installations as you need. A personal account and several organizations can coexist in one Hub organization.
+`GITHUB_APP_PRIVATE_KEY` holds the downloaded PEM contents. Use `GITHUB_APP_PRIVATE_KEY_PATH` instead when your deployment mounts the PEM file.
 
-## What the connection gives you
-
-- **Events.** Comments, issues, and reviews from every repository the installation can see. See [GitHub triggers](/docs/hub/triggers/github).
-- **Configuration sync.** Any repository in the installation can hold `.paseo/hub.yml`. See [Configuration](/docs/hub/configuration).
-- **Tokens.** Scoped, per-execution GitHub credentials.
-
-Which repositories the installation covers is a GitHub setting. Change it on GitHub, not in Paseo.
+Environment configuration takes precedence over a saved GitHub App and appears as **Managed by environment** under **Apps**. Because it includes `GITHUB_WEBHOOK_SECRET`, it expects a public HTTPS origin.

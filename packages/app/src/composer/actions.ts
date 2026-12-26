@@ -1,4 +1,15 @@
-import type { ForgeSearchItem } from "@getpaseo/protocol/messages";
+import type { SelectedFile } from "@/attachments/selected-file";
+import { prepareImageAttachmentsForSend } from "@/attachments/service";
+import { FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
+import type { AgentProvider, ProviderOptions } from "@getpaseo/protocol/agent-types";
+import type {
+  ActiveTurnBehavior,
+  AgentSnapshotPayload,
+  ForgeSearchItem,
+  UploadedFileAttachment,
+} from "@getpaseo/protocol/messages";
+import { AgentProviderSwitchError } from "@getpaseo/client/internal/daemon-client";
+import type { StagedProviderSwitch } from "@/composer/provider-switch";
 import type {
   AttachmentMetadata,
   ComposerAttachment,
@@ -12,7 +23,13 @@ import {
   splitComposerAttachmentsForSubmit,
   type ComposerAttachmentSubmitFormat,
 } from "@/composer/attachments/submit";
-import { createUserMessage, generateMessageId, type UserMessageItem } from "@/types/stream";
+import {
+  createPendingProviderSwitchItem,
+  createUserMessage,
+  generateMessageId,
+  type ProviderSwitchItem,
+  type UserMessageItem,
+} from "@/types/stream";
 import type { MessageSubmissionRejectionOutcome } from "@/composer/submission/model";
 import type { PickedImageAttachmentInput } from "@/hooks/image-attachment-picker";
 import { i18n } from "@/i18n/i18next";
@@ -48,22 +65,31 @@ export interface ComposerSendClient {
     text: string,
     options: {
       messageId: string;
-      images: Array<{ data: string; mimeType: string }>;
+      activeTurnBehavior?: ActiveTurnBehavior;
+      images?: Array<{ data: string; mimeType: string }>;
       attachments: ReturnType<typeof splitComposerAttachmentsForSubmit>["attachments"];
     },
-  ) => Promise<void>;
+  ) => Promise<unknown>;
+  switchAgentProvider?: (
+    agentId: string,
+    options: {
+      provider: AgentProvider;
+      model?: string | null;
+      modeId?: string | null;
+      thinkingOptionId?: string | null;
+      providerOptions?: ProviderOptions;
+      text: string;
+      messageId: string;
+      images?: Array<{ data: string; mimeType: string }>;
+      attachments?: ReturnType<typeof splitComposerAttachmentsForSubmit>["attachments"];
+    },
+  ) => Promise<{ agent?: AgentSnapshotPayload }>;
   uploadFile: (input: { fileName: string; mimeType: string; bytes: Uint8Array }) => Promise<{
     requestId: string;
-    file: {
-      type: "uploaded_file";
-      id: string;
-      fileName: string;
-      mimeType: string;
-      size: number;
-      path: string;
-    } | null;
+    file: UploadedFileAttachment | null;
     error: string | null;
   }>;
+  getLastServerInfoMessage: () => { features?: { uploadedImageAttachments?: boolean } } | null;
 }
 
 export interface ComposerCancelClient {
@@ -71,7 +97,11 @@ export interface ComposerCancelClient {
 }
 
 export interface MessageSubmissionWriter {
-  begin: (agentId: string, message: UserMessageItem) => void;
+  begin: (
+    agentId: string,
+    message: UserMessageItem,
+    options?: { providerSwitch?: ProviderSwitchItem },
+  ) => void;
   accept: (agentId: string, clientMessageId: string) => void;
   reject: (agentId: string, clientMessageId: string) => MessageSubmissionRejectionOutcome;
 }
@@ -120,12 +150,27 @@ export async function pickAndPersistImages(input: {
 }
 
 export async function uploadFileAttachments(input: {
-  client: ComposerSendClient;
-  files: Array<{ fileName: string; mimeType: string; bytes: Uint8Array }>;
+  client: Pick<ComposerSendClient, "uploadFile">;
+  files: SelectedFile[];
 }): Promise<Extract<ComposerAttachment, { kind: "file" }>[]> {
   const result: Extract<ComposerAttachment, { kind: "file" }>[] = [];
+  const prepared: Array<{ fileName: string; mimeType: string; bytes: Uint8Array }> = [];
 
   for (const file of input.files) {
+    const bytes = await file.readBytes();
+    if (bytes.byteLength > FILE_UPLOAD_MAX_BYTES) {
+      throw new Error(
+        i18n.t("composer.errors.fileTooLarge", { size: "50MB", fileName: file.fileName }),
+      );
+    }
+    prepared.push({
+      fileName: file.fileName,
+      mimeType: file.mimeType,
+      bytes,
+    });
+  }
+
+  for (const file of prepared) {
     const response = await input.client.uploadFile(file);
     if (response.error || !response.file) {
       throw new Error(response.error ?? "Upload failed.");
@@ -172,10 +217,37 @@ export interface DispatchComposerAgentMessageInput {
   text: string;
   attachments: ComposerAttachment[];
   attachmentSubmitFormat?: ComposerAttachmentSubmitFormat;
-  encodeImages: (
-    images: AttachmentMetadata[],
-  ) => Promise<Array<{ data: string; mimeType: string }> | undefined>;
+  uploadImages?: (images: AttachmentMetadata[]) => Promise<UploadedFileAttachment[] | undefined>;
   submission: MessageSubmissionWriter;
+  activeTurnBehavior?: ActiveTurnBehavior;
+  activeTurnId?: string;
+  currentProvider?: AgentProvider | null;
+  currentModel?: string | null;
+  stagedProviderSwitch?: StagedProviderSwitch | null;
+  onProviderSwitchCommitted?: (agent: AgentSnapshotPayload | undefined) => void | Promise<void>;
+}
+
+function buildPendingProviderSwitch(
+  input: DispatchComposerAgentMessageInput,
+  clientMessageId: string,
+  timestamp: Date,
+): ProviderSwitchItem | undefined {
+  if (
+    !input.stagedProviderSwitch ||
+    !input.client.switchAgentProvider ||
+    !input.currentProvider ||
+    input.stagedProviderSwitch.provider === input.currentProvider
+  ) {
+    return undefined;
+  }
+  return createPendingProviderSwitchItem({
+    clientMessageId,
+    fromProvider: input.currentProvider,
+    toProvider: input.stagedProviderSwitch.provider,
+    fromModel: input.currentModel ?? null,
+    toModel: input.stagedProviderSwitch.model,
+    timestamp,
+  });
 }
 
 export async function dispatchComposerAgentMessage(
@@ -185,25 +257,58 @@ export async function dispatchComposerAgentMessage(
     format: input.attachmentSubmitFormat,
   });
   const clientMessageId = generateMessageId();
+  const timestamp = new Date();
   const userMessage = createUserMessage({
     clientMessageId,
     text: input.text,
-    timestamp: new Date(),
+    timestamp,
     images: wirePayload.images,
     attachments: wirePayload.attachments,
+    ...(input.activeTurnBehavior === "steer" && input.activeTurnId && !input.stagedProviderSwitch
+      ? { turnId: input.activeTurnId }
+      : {}),
   });
-  input.submission.begin(input.agentId, userMessage);
+  const pendingProviderSwitch = buildPendingProviderSwitch(input, clientMessageId, timestamp);
+  input.submission.begin(
+    input.agentId,
+    userMessage,
+    pendingProviderSwitch ? { providerSwitch: pendingProviderSwitch } : undefined,
+  );
   try {
-    const imagesData = await input.encodeImages(wirePayload.images);
+    const imagePayload = input.uploadImages
+      ? { attachments: await input.uploadImages(wirePayload.images) }
+      : await prepareImageAttachmentsForSend({
+          client: input.client,
+          images: wirePayload.images,
+        });
+    if (input.stagedProviderSwitch && input.client.switchAgentProvider) {
+      const result = await input.client.switchAgentProvider(input.agentId, {
+        provider: input.stagedProviderSwitch.provider,
+        model: input.stagedProviderSwitch.model,
+        modeId: input.stagedProviderSwitch.modeId,
+        thinkingOptionId: input.stagedProviderSwitch.thinkingOptionId,
+        providerOptions: input.stagedProviderSwitch.providerOptions,
+        text: input.text,
+        messageId: clientMessageId,
+        ...(imagePayload.images ? { images: imagePayload.images } : {}),
+        attachments: [...wirePayload.attachments, ...(imagePayload.attachments ?? [])],
+      });
+      input.submission.accept(input.agentId, clientMessageId);
+      await input.onProviderSwitchCommitted?.(result.agent);
+      return;
+    }
     await input.client.sendAgentMessage(input.agentId, input.text, {
       messageId: clientMessageId,
-      images: imagesData ?? [],
-      attachments: wirePayload.attachments,
+      ...(input.activeTurnBehavior ? { activeTurnBehavior: input.activeTurnBehavior } : {}),
+      ...(imagePayload.images ? { images: imagePayload.images } : {}),
+      attachments: [...wirePayload.attachments, ...(imagePayload.attachments ?? [])],
     });
     input.submission.accept(input.agentId, clientMessageId);
   } catch (error) {
-    const outcome = input.submission.reject(input.agentId, clientMessageId);
-    if (outcome === "accepted") return;
+    input.submission.reject(input.agentId, clientMessageId);
+    if (error instanceof AgentProviderSwitchError && error.agent) {
+      await input.onProviderSwitchCommitted?.(error.agent);
+    }
     throw error;
   }
 }
@@ -349,7 +454,9 @@ function isForgeAttachment(
   return (
     attachment.kind === "forge_issue" ||
     attachment.kind === "forge_change_request" ||
-    // COMPAT(githubAttachmentKinds): added in v0.1.106, remove after 2026-12-28 once daemon floor >= v0.1.106
+    // COMPAT(githubAttachmentKinds): accept legacy persisted attachment kinds
+    // until 2027-01-17, when supported floors are >= v0.2.0 and old drafts no
+    // longer require them.
     attachment.kind === "github_issue" ||
     attachment.kind === "github_pr"
   );
@@ -369,17 +476,17 @@ export function toggleForgeAttachment(
   return [...current, buildForgeAttachment(item)];
 }
 
-interface ToggleGithubAttachmentFromPickerInput {
+interface ToggleForgeAttachmentFromPickerInput {
   current: UserComposerAttachment[];
   item: ForgeSearchItem;
-  markGithubAttachmentRemoved: (attachment: UserComposerAttachment) => void;
+  markForgeAttachmentRemoved: (attachment: UserComposerAttachment) => void;
 }
 
-export function toggleGithubAttachmentFromPicker({
+export function toggleForgeAttachmentFromPicker({
   current,
   item,
-  markGithubAttachmentRemoved,
-}: ToggleGithubAttachmentFromPickerInput): UserComposerAttachment[] {
+  markForgeAttachmentRemoved,
+}: ToggleForgeAttachmentFromPickerInput): UserComposerAttachment[] {
   const existingAttachment = current.find(
     (attachment) =>
       isForgeAttachment(attachment) &&
@@ -387,19 +494,19 @@ export function toggleGithubAttachmentFromPicker({
       attachment.item.number === item.number,
   );
   if (existingAttachment) {
-    markGithubAttachmentRemoved(existingAttachment);
+    markForgeAttachmentRemoved(existingAttachment);
   }
   return toggleForgeAttachment(current, item);
 }
 
-export function findGithubItemByOption(
+export function findForgeItemByOption(
   items: readonly ForgeSearchItem[],
   optionId: string,
 ): ForgeSearchItem | undefined {
   return items.find((candidate) => `${candidate.kind}:${candidate.number}` === optionId);
 }
 
-export function isAttachmentSelectedForGithubItem(
+export function isAttachmentSelectedForForgeItem(
   current: readonly ComposerAttachment[],
   item: ForgeSearchItem,
 ): boolean {
@@ -410,5 +517,3 @@ export function isAttachmentSelectedForGithubItem(
       attachment.item.number === item.number,
   );
 }
-
-export const toggleGithubAttachment = toggleForgeAttachment;

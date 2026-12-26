@@ -2,5 +2,6 @@ import { useAttachmentPreviewUrl } from "@/attachments/use-attachment-preview-ur
 import type { AttachmentMetadata } from "@/attachments/types";
 
 export function useCustomBackgroundUrl(attachment: AttachmentMetadata | null): string | null {
-  return useAttachmentPreviewUrl(attachment);
+  const preview = useAttachmentPreviewUrl(attachment);
+  return preview.status === "ready" ? preview.url : null;
 }

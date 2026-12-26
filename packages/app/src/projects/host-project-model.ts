@@ -4,6 +4,7 @@ import type {
   WorkspaceStructureProject,
 } from "@/projects/workspace-structure";
 import { createProjectViewKey } from "@/projects/workspace-structure";
+import { compareNames, compareText } from "@/utils/collation";
 
 export type HostProjectListItem = WorkspaceStructureProject;
 
@@ -71,7 +72,7 @@ export function hostProjectFromWorkspace(input: {
       serverId: input.serverId,
       projectId,
     }),
-    projectKey: null,
+    projectKey: input.workspace.project?.projectKey ?? null,
     projectName: input.workspace.projectDisplayName || projectId,
     projectKind: input.workspace.projectKind,
     iconWorkingDir,
@@ -152,14 +153,9 @@ function compareHostProjectsForServer(
   serverId: string,
 ): number {
   return (
-    left.projectName.localeCompare(right.projectName, undefined, {
-      numeric: true,
-      sensitivity: "base",
-    }) ||
-    (getHostProjectId(left, serverId) ?? "").localeCompare(
-      getHostProjectId(right, serverId) ?? "",
-    ) ||
-    left.viewKey.localeCompare(right.viewKey)
+    compareNames(left.projectName, right.projectName) ||
+    compareText(getHostProjectId(left, serverId) ?? "", getHostProjectId(right, serverId) ?? "") ||
+    compareText(left.viewKey, right.viewKey)
   );
 }
 
@@ -194,7 +190,7 @@ export function resolveEquivalentHostProjectCandidate(input: {
     (project) => project.projectKey === input.candidate.projectKey,
   );
   if (equivalents.length === 0) return null;
-  return equivalents.toSorted((left, right) =>
+  return equivalents.sort((left, right) =>
     compareHostProjectsForServer(left, right, input.serverId),
   )[0]!;
 }

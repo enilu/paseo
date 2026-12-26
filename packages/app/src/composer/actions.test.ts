@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import type { AgentAttachment, ForgeSearchItem } from "@getpaseo/protocol/messages";
+import type {
+  AgentAttachment,
+  ForgeSearchItem,
+  UploadedFileAttachment,
+} from "@getpaseo/protocol/messages";
 import type {
   AttachmentMetadata,
   ComposerAttachment,
@@ -18,18 +22,19 @@ import {
   type MessageSubmissionRecord,
 } from "@/composer/submission/model";
 import {
+  uploadFileAttachments,
   cancelComposerAgent,
   dispatchComposerAgentMessage,
   editQueuedComposerMessage,
-  findGithubItemByOption,
-  isAttachmentSelectedForGithubItem,
+  findForgeItemByOption,
+  isAttachmentSelectedForForgeItem,
   openComposerAttachment,
   pickAndPersistImages,
   queueComposerMessage,
   removeComposerAttachmentAtIndex,
   sendQueuedComposerMessageNow,
-  toggleGithubAttachment,
-  toggleGithubAttachmentFromPicker,
+  toggleForgeAttachment,
+  toggleForgeAttachmentFromPicker,
   type MessageSubmissionWriter,
   type AttachmentPersister,
   type ComposerCancelClient,
@@ -179,17 +184,30 @@ interface FakeSendCall {
   text: string;
   options: {
     messageId: string;
-    images: Array<{ data: string; mimeType: string }>;
+    activeTurnBehavior?: "interrupt" | "steer";
+    images?: Array<{ data: string; mimeType: string }>;
     attachments: AgentAttachment[];
   };
 }
 
 function createFakeSendClient(
-  options: { rejection?: Error; beforeRejection?: (call: FakeSendCall) => void } = {},
-): ComposerSendClient & { calls: FakeSendCall[] } {
+  options: {
+    rejection?: Error;
+    beforeRejection?: (call: FakeSendCall) => void;
+    uploadedImageAttachments?: boolean;
+  } = {},
+): ComposerSendClient & {
+  calls: FakeSendCall[];
+  uploadCalls: Array<{ fileName: string; mimeType: string; bytes: Uint8Array }>;
+} {
   const calls: FakeSendCall[] = [];
+  const uploadCalls: Array<{ fileName: string; mimeType: string; bytes: Uint8Array }> = [];
   return {
     calls,
+    uploadCalls,
+    getLastServerInfoMessage: () => ({
+      features: { uploadedImageAttachments: options.uploadedImageAttachments ?? true },
+    }),
     sendAgentMessage: async (agentId, text, opts) => {
       const call = { agentId, text, options: opts };
       calls.push(call);
@@ -198,7 +216,21 @@ function createFakeSendClient(
         throw options.rejection;
       }
     },
-    uploadFile: async () => ({ requestId: "test", file: null, error: null }),
+    uploadFile: async (input) => {
+      uploadCalls.push(input);
+      return {
+        requestId: `req-${uploadCalls.length}`,
+        file: {
+          type: "uploaded_file",
+          id: `upload_${uploadCalls.length}`,
+          fileName: input.fileName,
+          mimeType: input.mimeType,
+          size: input.bytes.byteLength,
+          path: `/home/user/.paseo/uploads/upload_${uploadCalls.length}/${input.fileName}`,
+        },
+        error: null,
+      };
+    },
   };
 }
 
@@ -287,8 +319,18 @@ function createFakeQueue(
   return fake;
 }
 
-const passthroughEncodeImages = async (images: AttachmentMetadata[]) =>
-  images.map((image) => ({ data: image.id, mimeType: image.mimeType }));
+const passthroughUploadImages = async (
+  images: AttachmentMetadata[],
+): Promise<UploadedFileAttachment[]> =>
+  images.map((image) => ({
+    type: "uploaded_file",
+    id: `upload_${image.id}`,
+    fileName: image.fileName ?? `${image.id}.png`,
+    mimeType: image.mimeType,
+    size: image.byteSize ?? 0,
+    path: `/home/user/.paseo/uploads/upload_${image.id}/${image.fileName ?? `${image.id}.png`}`,
+    role: "image",
+  }));
 
 describe("cancelComposerAgent", () => {
   function baseInput(): {
@@ -417,6 +459,50 @@ describe("pickAndPersistImages", () => {
 });
 
 describe("dispatchComposerAgentMessage", () => {
+  it("forwards the configured active-turn intent without provider capability checks", async () => {
+    const client = createFakeSendClient();
+    const stream = createFakeStream();
+
+    await dispatchComposerAgentMessage({
+      client,
+      agentId: "agent",
+      text: "steer this turn",
+      attachments: [],
+      uploadImages: async () => [],
+      submission: stream,
+      activeTurnBehavior: "steer",
+    });
+
+    expect(client.calls[0]?.options.activeTurnBehavior).toBe("steer");
+  });
+
+  it("stamps only a steer optimistic row with the daemon active turn ID", async () => {
+    const client = createFakeSendClient();
+    const stream = createFakeStream();
+    await dispatchComposerAgentMessage({
+      client,
+      agentId: "agent",
+      text: "hello",
+      attachments: [],
+      uploadImages: async () => [],
+      submission: stream,
+      activeTurnBehavior: "steer",
+      activeTurnId: "turn-1",
+    });
+    expect(stream.tail.get("agent")?.[0]).toMatchObject({ turnId: "turn-1" });
+    const legacy = createFakeStream();
+    await dispatchComposerAgentMessage({
+      client,
+      agentId: "legacy",
+      text: "hello",
+      attachments: [],
+      uploadImages: async () => [],
+      submission: legacy,
+      activeTurnBehavior: "steer",
+    });
+    expect(legacy.tail.get("legacy")?.[0]?.turnId).toBeUndefined();
+  });
+
   it("removes the submitted prompt when the host rejects it", async () => {
     const rejection = new Error("Host rejected prompt");
     const client = createFakeSendClient({ rejection });
@@ -428,7 +514,7 @@ describe("dispatchComposerAgentMessage", () => {
         agentId: "agent",
         text: "rejected prompt",
         attachments: [],
-        encodeImages: passthroughEncodeImages,
+        uploadImages: passthroughUploadImages,
         submission: stream,
       }),
     ).rejects.toBe(rejection);
@@ -448,7 +534,7 @@ describe("dispatchComposerAgentMessage", () => {
         agentId: "agent",
         text: "force send",
         attachments: [],
-        encodeImages: passthroughEncodeImages,
+        uploadImages: passthroughUploadImages,
         submission: stream,
       }),
     ).rejects.toBe(transportError);
@@ -471,13 +557,35 @@ describe("dispatchComposerAgentMessage", () => {
         agentId: "agent",
         text: "unknown state",
         attachments: [],
-        encodeImages: passthroughEncodeImages,
+        uploadImages: passthroughUploadImages,
         submission,
       }),
     ).rejects.toBe(transportError);
   });
 
-  it("sends text + image data + structured attachments and appends user_message to the tail when head is empty", async () => {
+  it("surfaces an ambiguous failure even when a concurrent canonical echo was observed", async () => {
+    const transportError = new Error("Connection lost after delivery may have occurred");
+    const client = createFakeSendClient({ rejection: transportError });
+    const submission: MessageSubmissionWriter = {
+      begin: () => {},
+      accept: () => {},
+      reject: () => "accepted",
+    };
+
+    await expect(
+      dispatchComposerAgentMessage({
+        client,
+        agentId: "agent",
+        text: "ambiguous steer",
+        attachments: [],
+        uploadImages: passthroughUploadImages,
+        submission,
+        activeTurnBehavior: "steer",
+      }),
+    ).rejects.toBe(transportError);
+  });
+
+  it("sends text + uploaded images + structured attachments without inlining base64 and appends user_message to the tail when head is empty", async () => {
     const client = createFakeSendClient();
     const stream = createFakeStream();
     const image = imageWithId("img-2");
@@ -490,7 +598,7 @@ describe("dispatchComposerAgentMessage", () => {
         { kind: "image", metadata: image },
         { kind: "github_pr", item: prItem },
       ],
-      encodeImages: passthroughEncodeImages,
+      uploadImages: passthroughUploadImages,
       submission: stream,
     });
 
@@ -498,18 +606,28 @@ describe("dispatchComposerAgentMessage", () => {
     const [call] = client.calls;
     expect(call.agentId).toBe("agent");
     expect(call.text).toBe("send attachments");
-    expect(call.options.images).toEqual([{ data: image.id, mimeType: image.mimeType }]);
+    expect(call.options.images).toBeUndefined();
+    const expectedPrAttachment = {
+      type: "forge_change_request",
+      mimeType: "application/paseo-forge-change-request",
+      forge: "github",
+      number: 202,
+      title: "Refactor composer attachments",
+      url: "https://github.com/acme/paseo/pull/202",
+      body: "PR body",
+      baseRefName: "main",
+      headRefName: "composer-attachments",
+    };
     expect(call.options.attachments).toEqual([
+      expectedPrAttachment,
       {
-        type: "forge_change_request",
-        mimeType: "application/paseo-forge-change-request",
-        forge: "github",
-        number: 202,
-        title: "Refactor composer attachments",
-        url: "https://github.com/acme/paseo/pull/202",
-        body: "PR body",
-        baseRefName: "main",
-        headRefName: "composer-attachments",
+        type: "uploaded_file",
+        id: "upload_img-2",
+        fileName: "img-2.png",
+        mimeType: "image/png",
+        size: 42,
+        path: "/home/user/.paseo/uploads/upload_img-2/img-2.png",
+        role: "image",
       },
     ]);
 
@@ -520,7 +638,7 @@ describe("dispatchComposerAgentMessage", () => {
     expect(userMessage.kind).toBe("user_message");
     expect(userMessage.text).toBe("send attachments");
     expect(userMessage.images).toEqual([image]);
-    expect(userMessage.attachments).toEqual(call.options.attachments);
+    expect(userMessage.attachments).toEqual([expectedPrAttachment]);
     expect(userMessage.id).toBe(call.options.messageId);
     expect(userMessage.clientMessageId).toBe(call.options.messageId);
     expect(userMessage.messageId).toBeUndefined();
@@ -536,7 +654,7 @@ describe("dispatchComposerAgentMessage", () => {
       text: "send old attachment",
       attachments: [{ kind: "forge_change_request", item: prItem }],
       attachmentSubmitFormat: "legacy-github",
-      encodeImages: passthroughEncodeImages,
+      uploadImages: passthroughUploadImages,
       submission: stream,
     });
 
@@ -569,7 +687,7 @@ describe("dispatchComposerAgentMessage", () => {
       agentId: "agent",
       text: "next message",
       attachments: [],
-      encodeImages: passthroughEncodeImages,
+      uploadImages: passthroughUploadImages,
       submission: stream,
     });
 
@@ -577,7 +695,7 @@ describe("dispatchComposerAgentMessage", () => {
     expect(stream.tail.get("agent")).toEqual([]);
   });
 
-  it("submits empty wire arrays when no attachments are provided", async () => {
+  it("submits empty attachments and omits inline images when no attachments are provided", async () => {
     const client = createFakeSendClient();
     const stream = createFakeStream();
 
@@ -586,14 +704,12 @@ describe("dispatchComposerAgentMessage", () => {
       agentId: "agent",
       text: "plain message",
       attachments: [],
-      encodeImages: passthroughEncodeImages,
+      uploadImages: passthroughUploadImages,
       submission: stream,
     });
 
-    expect(client.calls[0]?.options).toMatchObject({
-      images: [],
-      attachments: [],
-    });
+    expect(client.calls[0]?.options.images).toBeUndefined();
+    expect(client.calls[0]?.options.attachments).toEqual([]);
   });
 
   it("serializes workspace review attachments through the structured attachment path", async () => {
@@ -606,12 +722,12 @@ describe("dispatchComposerAgentMessage", () => {
       agentId: "agent",
       text: "review this",
       attachments: [review],
-      encodeImages: passthroughEncodeImages,
+      uploadImages: passthroughUploadImages,
       submission: stream,
     });
 
     expect(client.calls[0]?.options.attachments).toEqual([review.attachment]);
-    expect(client.calls[0]?.options.images).toEqual([]);
+    expect(client.calls[0]?.options.images).toBeUndefined();
   });
 
   it("serializes browser_element workspace attachments as text attachments at the wire boundary", async () => {
@@ -624,7 +740,7 @@ describe("dispatchComposerAgentMessage", () => {
       agentId: "agent",
       text: "inspect element",
       attachments: [browserElement],
-      encodeImages: passthroughEncodeImages,
+      uploadImages: passthroughUploadImages,
       submission: stream,
     });
 
@@ -863,21 +979,50 @@ describe("openComposerAttachment", () => {
     });
     expect(externalUrlCalls).toEqual([issueItem.url]);
   });
+
+  it("opens plugin resource URLs through the external url opener", () => {
+    const externalUrlCalls: string[] = [];
+    openComposerAttachment({
+      attachment: {
+        kind: "plugin_resource",
+        pluginId: "linear",
+        sourceId: "issues",
+        sourceTitle: "Linear issue",
+        sourceIcon: "CircleDot",
+        item: {
+          id: "issue-uuid",
+          identifier: "ENG-123",
+          title: "Plugin attachments",
+          url: "https://linear.app/acme/issue/ENG-123/plugin-attachments",
+          text: "Linear issue ENG-123: Plugin attachments",
+          resourceType: "issue",
+        },
+      },
+      setLightboxMetadata: () => {
+        throw new Error("unexpected lightbox call");
+      },
+      openWorkspaceAttachment: () => false,
+      openExternalUrl: (url) => {
+        externalUrlCalls.push(url);
+      },
+    });
+    expect(externalUrlCalls).toEqual(["https://linear.app/acme/issue/ENG-123/plugin-attachments"]);
+  });
 });
 
-describe("toggleGithubAttachment", () => {
+describe("toggleForgeAttachment", () => {
   it("appends a GitHub issue when not already attached", () => {
-    const next = toggleGithubAttachment([], issueItem);
+    const next = toggleForgeAttachment([], issueItem);
     expect(next).toEqual([{ kind: "forge_issue", item: issueItem }]);
   });
 
   it("appends a GitHub PR when not already attached", () => {
-    const next = toggleGithubAttachment([], prItem);
+    const next = toggleForgeAttachment([], prItem);
     expect(next).toEqual([{ kind: "forge_change_request", item: prItem }]);
   });
 
   it("removes an existing GitHub item with the same kind+number", () => {
-    const next = toggleGithubAttachment([{ kind: "github_issue", item: issueItem }], issueItem);
+    const next = toggleForgeAttachment([{ kind: "github_issue", item: issueItem }], issueItem);
     expect(next).toEqual([]);
   });
 
@@ -887,7 +1032,7 @@ describe("toggleGithubAttachment", () => {
       { kind: "github_pr", item: prItem },
     ];
     const otherIssue: ForgeSearchItem = { ...issueItem, number: 999 };
-    const next = toggleGithubAttachment(start, otherIssue);
+    const next = toggleForgeAttachment(start, otherIssue);
     expect(next).toEqual([
       { kind: "github_issue", item: issueItem },
       { kind: "github_pr", item: prItem },
@@ -896,41 +1041,41 @@ describe("toggleGithubAttachment", () => {
   });
 });
 
-describe("toggleGithubAttachmentFromPicker", () => {
+describe("toggleForgeAttachmentFromPicker", () => {
   it("marks an existing GitHub item as removed when picker toggle removes it", () => {
-    const markGithubAttachmentRemoved = vi.fn();
+    const markForgeAttachmentRemoved = vi.fn();
     const attachment: UserComposerAttachment = { kind: "github_pr", item: prItem };
 
-    const next = toggleGithubAttachmentFromPicker({
+    const next = toggleForgeAttachmentFromPicker({
       current: [attachment],
       item: prItem,
-      markGithubAttachmentRemoved,
+      markForgeAttachmentRemoved,
     });
 
     expect(next).toEqual([]);
-    expect(markGithubAttachmentRemoved).toHaveBeenCalledTimes(1);
-    expect(markGithubAttachmentRemoved).toHaveBeenCalledWith(attachment);
+    expect(markForgeAttachmentRemoved).toHaveBeenCalledTimes(1);
+    expect(markForgeAttachmentRemoved).toHaveBeenCalledWith(attachment);
   });
 
   it("does not mark a GitHub item removed when picker toggle adds it", () => {
-    const markGithubAttachmentRemoved = vi.fn();
+    const markForgeAttachmentRemoved = vi.fn();
 
-    const next = toggleGithubAttachmentFromPicker({
+    const next = toggleForgeAttachmentFromPicker({
       current: [],
       item: issueItem,
-      markGithubAttachmentRemoved,
+      markForgeAttachmentRemoved,
     });
 
     expect(next).toEqual([{ kind: "forge_issue", item: issueItem }]);
-    expect(markGithubAttachmentRemoved).not.toHaveBeenCalled();
+    expect(markForgeAttachmentRemoved).not.toHaveBeenCalled();
   });
 });
 
-describe("findGithubItemByOption / isAttachmentSelectedForGithubItem", () => {
+describe("findForgeItemByOption / isAttachmentSelectedForForgeItem", () => {
   it("locates items via their composite kind:number id", () => {
-    expect(findGithubItemByOption([issueItem, prItem], "issue:101")).toBe(issueItem);
-    expect(findGithubItemByOption([issueItem, prItem], "change_request:202")).toBe(prItem);
-    expect(findGithubItemByOption([issueItem], "change_request:404")).toBeUndefined();
+    expect(findForgeItemByOption([issueItem, prItem], "issue:101")).toBe(issueItem);
+    expect(findForgeItemByOption([issueItem, prItem], "change_request:202")).toBe(prItem);
+    expect(findForgeItemByOption([issueItem], "change_request:404")).toBeUndefined();
   });
 
   it("recognizes when an attachment list already contains a matching GitHub item", () => {
@@ -939,7 +1084,88 @@ describe("findGithubItemByOption / isAttachmentSelectedForGithubItem", () => {
       { kind: "github_issue", item: issueItem },
       reviewWorkspaceAttachment("ignored"),
     ];
-    expect(isAttachmentSelectedForGithubItem(attachments, issueItem)).toBe(true);
-    expect(isAttachmentSelectedForGithubItem(attachments, prItem)).toBe(false);
+    expect(isAttachmentSelectedForForgeItem(attachments, issueItem)).toBe(true);
+    expect(isAttachmentSelectedForForgeItem(attachments, prItem)).toBe(false);
   });
+});
+
+describe("file upload preparation", () => {
+  it("waits for file bytes and daemon acknowledgement before returning the attachment", async () => {
+    let resolveRead!: (bytes: Uint8Array) => void;
+    const read = new Promise<Uint8Array>((resolve) => {
+      resolveRead = resolve;
+    });
+    let acknowledge!: (result: Awaited<ReturnType<ComposerSendClient["uploadFile"]>>) => void;
+    const response = new Promise<Awaited<ReturnType<ComposerSendClient["uploadFile"]>>>(
+      (resolve) => {
+        acknowledge = resolve;
+      },
+    );
+    const sent: string[] = [];
+    const upload = uploadFileAttachments({
+      client: {
+        uploadFile: async (file) => {
+          sent.push(file.fileName);
+          expect(file.bytes).toEqual(new Uint8Array([1, 2]));
+          return response;
+        },
+      },
+      files: [
+        { fileName: "sample.bin", mimeType: "application/octet-stream", readBytes: () => read },
+      ],
+    });
+    let completed = false;
+    void upload.then(() => {
+      completed = true;
+      return undefined;
+    });
+    expect(sent).toEqual([]);
+    resolveRead(new Uint8Array([1, 2]));
+    await Promise.resolve();
+    expect(sent).toEqual(["sample.bin"]);
+    expect(completed).toBe(false);
+    const file = {
+      type: "uploaded_file" as const,
+      id: "file-1",
+      fileName: "sample.bin",
+      mimeType: "application/octet-stream",
+      size: 2,
+      path: "/uploads/sample.bin",
+    };
+    acknowledge({ requestId: "req-1", file, error: null });
+    await expect(upload).resolves.toEqual([{ kind: "file", attachment: file }]);
+  });
+
+  it.each(["unreadable", "oversized"])(
+    "does not upload a batch containing a later %s file",
+    async (failure) => {
+      let sends = 0;
+      await expect(
+        uploadFileAttachments({
+          client: {
+            uploadFile: async () => {
+              sends++;
+              throw new Error("unexpected send");
+            },
+          },
+          files: [
+            {
+              fileName: "valid.bin",
+              mimeType: "application/octet-stream",
+              readBytes: async () => new Uint8Array([1]),
+            },
+            {
+              fileName: "missing.bin",
+              mimeType: "application/octet-stream",
+              readBytes: async () => {
+                if (failure === "oversized") return new Uint8Array(50 * 1024 * 1024 + 1);
+                throw new Error("read failed");
+              },
+            },
+          ],
+        }),
+      ).rejects.toThrow(failure === "unreadable" ? "read failed" : "too large");
+      expect(sends).toBe(0);
+    },
+  );
 });

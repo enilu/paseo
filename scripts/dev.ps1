@@ -102,6 +102,7 @@ Write-Host @"
 
 # Configure the app to auto-connect to the LAN-reachable development daemon.
 $env:APP_VARIANT = "development"
+$env:EXPO_PUBLIC_PASEO_DEV_BUILD_LABEL = (git branch --show-current).Trim()
 $env:EXPO_PORT = $MetroPort
 $env:BROWSER = "none"
 

@@ -1,6 +1,6 @@
 ---
 title: Hub
-description: The layer above your daemons. Register them, give them capabilities, and share them with your team.
+description: Automate coding agents on your Paseo daemons from GitHub, Linear, Slack, Discord, schedules, and webhooks.
 nav: Overview
 order: 60
 category: Hub
@@ -8,49 +8,54 @@ category: Hub
 
 # Hub
 
-A daemon runs agents on one machine, for you. Paseo Hub is the layer above your daemons. You register your daemons with it, and it gives them capabilities they do not have on their own.
+A Paseo daemon runs coding agents on one machine. Paseo Hub sits above your daemons so external events, schedules, and webhooks can start agents on those machines and share the history with your team.
 
 ```text
-             Hub
-    ┌─────────┼─────────┐
-    ▼         ▼         ▼
- laptop    devbox    build server
+GitHub · Linear · Slack · Discord · Schedules · Webhooks
+                           │
+                           ▼
+                          Hub
+               ┌───────────┼───────────┐
+               ▼           ▼           ▼
+            laptop       devbox   build server
 ```
 
-What that gives you today:
+Hub gives your team four things:
 
-- Agents that start on their own, from activity in GitHub, Slack, and Discord.
-- Configuration that lives in a repository and deploys when you push.
-- A record of everything that arrived, what it matched, and what ran.
-- One place for your team to see all of it.
+- Event-driven agents that start from GitHub, Linear, Slack, Discord, recurring schedules, and inbound webhooks.
+- Triggers you can edit in the browser or store in `.paseo/triggers/*.yml` and deploy from the CLI.
+- Scoped integration tools that let any trigger read or post to Slack and Discord or act on GitHub.
+- [Activity](/docs/hub/activity) for recent runs and **Integrations → Known unrouted events** for deliveries that did not start a run.
 
-Your daemons keep running agents where they always did. Hub decides when to ask them to.
+Your daemons still run agents on your machines with your existing subscriptions, models, and skills. Hub decides when to invoke them.
 
-## How it fits together
+## What lives in your repository
 
-An organization holds your connections to GitHub, Slack, and Discord, and your registered daemons. Projects sit inside it, and each project has its own configuration.
+You can manage triggers in the Hub dashboard or store each trigger as one YAML file in your repository:
 
 ```text
-organization
-├── connections
-├── daemons
-└── projects
+.paseo/
+└── triggers/
+    └── slack-help.yml
 ```
 
-A project is one set of environments and triggers. Split your work into projects the way you already split it in your head: one per product, per team, or per repository. Connections and daemons are shared across all of them, so a new project does not mean connecting GitHub again.
-
-[How Hub works](/docs/hub/concepts) covers this properly.
+Each file is self-contained. It names the event, allowed senders, target daemon, working directory, agent configuration, prompt, and any tools or reply bounds. Run `paseo hub init` to generate a starter file, or run `paseo hub deploy` to validate and install your triggers.
 
 ## Reading order
 
-1. [How it works](/docs/hub/concepts)
-2. [Daemons](/docs/hub/daemons)
-3. [Triggers](/docs/hub/triggers)
-4. [Workflows](/docs/hub/workflows)
-5. [Configuration](/docs/hub/configuration)
+1. [Quickstart](/docs/hub/quickstart)
+2. [How it works](/docs/hub/concepts)
+3. [Daemons](/docs/hub/daemons)
+4. [Triggers](/docs/hub/triggers)
+5. [Integration tools](/docs/hub/tools)
+6. [GitHub access](/docs/hub/github)
+7. [Configuration](/docs/hub/configuration)
+8. [Security](/docs/hub/security)
 
-[Quickstart](/docs/hub/quickstart) goes end to end if you would rather start by doing.
+Before giving a trigger access to a working directory, GitHub permissions, or chat channels, read [Hub security](/docs/hub/security).
 
-## Running it
+## Hosted or self-hosted
 
-Two ways: [hosted](/docs/hub/hosted) or [self-hosted](/docs/hub/self-hosting). Everything above is the same either way.
+[Hosted Hub](/docs/hub/hosted) manages the server and provider apps for you. Create a free account at [hub.paseo.sh](https://hub.paseo.sh) with no card and no expiry.
+
+To run Hub on your own machine or server, start with `npx @getpaseo/hub` and an embedded database, then add PostgreSQL or a public HTTPS deployment when you need them. See [Self-hosting](/docs/hub/self-hosting).

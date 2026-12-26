@@ -1,59 +1,121 @@
 ---
 title: Hub configuration
-description: Where a project's configuration comes from, how GitHub sync works, and how revisions activate and roll back.
+description: Author, validate, and deploy self-contained triggers from your repository with the Paseo CLI.
 nav: Configuration
-order: 68
+order: 73
 category: Hub
 ---
 
 # Hub configuration
 
-A project is configured by one versioned document. The project's **Configuration** tab shows the active revision, its source, and the last synchronization attempt.
+Each Hub trigger is one self-contained YAML file. Edit triggers in the Hub dashboard under **Triggers**, or keep them in your repository and deploy them with `paseo hub deploy`:
 
-## Sources
+```text
+.paseo/
+└── triggers/
+    └── <trigger>.yml
+```
 
-A configuration comes from exactly one source:
+See the [Trigger YAML reference](/docs/hub/configuration/reference) for every supported field.
 
-- **GitHub source**: one repository, the file `.paseo/hub.yml`, on the repository's current default branch.
-- **Manual source**: edited in the dashboard and saved with **Save and activate**.
+## Generated starter trigger
 
-Pick a GitHub source by choosing a repository and clicking **Use for configuration**. That syncs immediately and enables automatic deployment.
+Run `paseo hub init` from the repository where the agent will work. Setup connects your daemon if needed, lets you choose a ready integration and an available agent runtime from that daemon, asks which user can trigger the bot, validates the result, and writes one starter file. It then asks whether to deploy.
 
-The path and the branch are fixed. There is no setting for either.
+For a Slack integration named `my-team`, setup generates:
 
-## Sync
+```yaml
+# .paseo/triggers/slack-help.yml
+name: slack-help
+enabled: true
+on:
+  slack.mention:
+    connection: my-team
+    filters:
+      from_users: [U01234567]
+max_runtime: 2h
+run:
+  target:
+    daemon: my-macbook
+    cwd: /Users/you/code/your-repo
+  agent:
+    provider: codex
+    model: gpt-5
+    mode: full-access
+  continuation:
+    mode: conversation
+  max_runtime: 90m
+  idle_timeout: 10m
+  prompt: |
+    Answer with hub.reply, then complete this request and call hub.finish_execution when done.
 
-A push to the default branch of the configuration repository triggers a sync:
+    <user-prompt>
+    ${{ paseo.prompt }}
+    </user-prompt>
+  outputs:
+    slack.reply:
+      max: 1
+      required: true
+```
 
-1. Hub fetches `.paseo/hub.yml` at that exact commit.
-2. It validates the document and resolves every repository, workspace, guild, and daemon it names.
-3. On success the revision becomes active.
+`connection` is the integration slug in your organization. `target.daemon` is your connected daemon's slug and `target.cwd` is the absolute repository path. `agent` carries the provider, model, and mode selected from that daemon.
 
-**Sync now** does the same on demand.
+`continuation.mode: conversation` keeps follow-up mentions in the same thread on the same agent. The prompt instructs the agent to reply and call `finish_execution` because replying alone does not end the run.
 
-Every attempt is recorded, including failures. The outcomes you will see:
+A Discord starter uses `discord.mention`, your Discord user ID, and `discord.reply`. A GitHub starter uses `github.issue_comment`, scopes `repo` to the current GitHub remote, and requires both `@paseo` and your GitHub username.
 
-| Outcome                 | What happened                                                                   |
-| ----------------------- | ------------------------------------------------------------------------------- |
-| Activated               | Valid document, everything resolved, now serving events.                        |
-| Invalid                 | The document failed validation or named something the organization can't reach. |
-| Fetch failed            | The file is missing, or GitHub could not be read.                               |
-| Superseded push ignored | A newer commit already moved the branch head.                                   |
+Setup asks before replacing an existing starter file and leaves other trigger files untouched. Read [Hub security](/docs/hub/security) before widening `from_users` or agent authority.
 
-A failed sync never replaces the active revision. A repository with a broken `hub.yml` keeps serving the last good one.
+## Startup timeout
 
-## Revisions
+Hub waits up to 2 minutes by default for an agent to start, including worktree creation, provider startup, and initial prompt acceptance. On a slower machine or large repository, set `run.startup_timeout`:
 
-Revisions are immutable and numbered per project. Rolling back selects an earlier revision and recompiles its routes. The next valid push activates again, so rollback holds only until the next push.
+```yaml
+name: inspect
+on:
+  manual.run: {}
+run:
+  target:
+    daemon: devbox
+    cwd: /workspace/project
+  agent:
+    provider: codex
+    mode: full-access
+  startup_timeout: 5m
+  prompt: Inspect this repository and summarize its current state. Call finish_execution when done.
+```
 
-## Switching source
+Use a positive duration in `ms`, `s`, `m`, or `h`, up to `24h`. `max_runtime` and `idle_timeout` still apply during startup and can expire sooner.
 
-Switching from GitHub to manual copies the active revision into the editor and stops syncing. Switching back means choosing a repository again.
+## Deploy from the CLI
 
-While a project uses a GitHub source, the dashboard editor is read-only. The repository is the source of truth.
+Run from the repository root:
 
-## The configuration repository does not have to be the repository you watch
+```sh
+paseo hub login https://hub.example.com
+paseo hub deploy --dry-run
+paseo hub deploy
+```
 
-`filters.repo` can name any repository the organization has a connection for. Keeping `hub.yml` in a private repository while triggers watch several public ones is a common setup, because push access to the configuration repository grants access to the organization's connections.
+Both commands read every direct `.paseo/triggers/*.yml` file in deterministic path order. The CLI rejects nested directories, `.yaml` extensions, symlinks, and unreadable files, and does not search parent directories.
 
-Next: [Hub workflows](/docs/hub/workflows), then the [`hub.yml` reference](/docs/hub/configuration/hub-yml).
+`--dry-run` validates every file against Hub and your connected daemons without writing revisions. `paseo hub deploy` validates all files first, then installs each trigger by its YAML `name`.
+
+If a later trigger fails to install, the error lists the files already installed. Redeploying an existing webhook trigger name preserves its webhook URL and secret.
+
+Origin precedence:
+
+1. Explicit command origin or `--hub`
+2. `PASEO_HUB_URL`
+3. Active stored CLI login
+4. `https://hub.paseo.sh`
+
+Credential precedence:
+
+1. `--api-key`
+2. `PASEO_HUB_API_KEY`
+3. Stored CLI login for the exact resolved origin
+
+Flags and environment API keys are never written to disk.
+
+Next: [Trigger YAML reference](/docs/hub/configuration/reference).

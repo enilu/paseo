@@ -1,6 +1,10 @@
+import { z } from "zod";
+
 export type BrowserViewport =
   | { mode: "responsive" }
   | { mode: "fixed"; width: number; height: number };
+
+export type BrowserRoutingMode = "host" | "local";
 
 export const RESPONSIVE_BROWSER_VIEWPORT: BrowserViewport = { mode: "responsive" };
 
@@ -14,6 +18,7 @@ export interface BrowserRecord {
   faviconUrl: string | null;
   lastError: string | null;
   viewport: BrowserViewport;
+  routingMode?: BrowserRoutingMode;
   createdAt: number;
 }
 
@@ -22,6 +27,35 @@ export type BrowserRecordPatch = Partial<Omit<BrowserRecord, "browserId" | "crea
 export interface BrowserIndexState {
   browsersById: Record<string, BrowserRecord>;
 }
+
+const BrowserViewportSchema = z.discriminatedUnion("mode", [
+  z.strictObject({ mode: z.literal("responsive") }),
+  z.strictObject({
+    mode: z.literal("fixed"),
+    width: z.number().positive(),
+    height: z.number().positive(),
+  }),
+]);
+
+const BrowserRoutingModeSchema = z.enum(["host", "local"]);
+
+const BrowserRecordSchema = z.strictObject({
+  browserId: z.string(),
+  url: z.string(),
+  title: z.string(),
+  isLoading: z.boolean(),
+  canGoBack: z.boolean(),
+  canGoForward: z.boolean(),
+  faviconUrl: z.string().nullable(),
+  lastError: z.string().nullable(),
+  viewport: BrowserViewportSchema.optional().default(RESPONSIVE_BROWSER_VIEWPORT),
+  routingMode: BrowserRoutingModeSchema.optional(),
+  createdAt: z.number(),
+});
+
+export const BrowserIndexStateSchema: z.ZodType<BrowserIndexState> = z.strictObject({
+  browsersById: z.record(z.string(), BrowserRecordSchema),
+});
 
 export function createFixedBrowserViewport(width: number, height: number): BrowserViewport {
   return {
@@ -32,19 +66,10 @@ export function createFixedBrowserViewport(width: number, height: number): Brows
 }
 
 export function normalizeBrowserViewport(value: unknown): BrowserViewport {
-  if (
-    value &&
-    typeof value === "object" &&
-    (value as { mode?: unknown }).mode === "fixed" &&
-    typeof (value as { width?: unknown }).width === "number" &&
-    typeof (value as { height?: unknown }).height === "number"
-  ) {
-    return createFixedBrowserViewport(
-      (value as { width: number }).width,
-      (value as { height: number }).height,
-    );
-  }
-  return RESPONSIVE_BROWSER_VIEWPORT;
+  const result = BrowserViewportSchema.safeParse(value);
+  return result.success && result.data.mode === "fixed"
+    ? createFixedBrowserViewport(result.data.width, result.data.height)
+    : RESPONSIVE_BROWSER_VIEWPORT;
 }
 
 function browserViewportsEqual(left: BrowserViewport, right: BrowserViewport): boolean {
@@ -56,27 +81,8 @@ function browserViewportsEqual(left: BrowserViewport, right: BrowserViewport): b
 }
 
 export function normalizeBrowserIndexState(value: unknown): BrowserIndexState {
-  if (!value || typeof value !== "object") {
-    return { browsersById: {} };
-  }
-  const browsersById = (value as { browsersById?: unknown }).browsersById;
-  if (!browsersById || typeof browsersById !== "object") {
-    return { browsersById: {} };
-  }
-  return {
-    browsersById: Object.fromEntries(
-      Object.entries(browsersById).map(([browserId, record]) => {
-        const browser = record as BrowserRecord & { viewport?: unknown };
-        return [
-          browserId,
-          {
-            ...browser,
-            viewport: normalizeBrowserViewport(browser.viewport),
-          } satisfies BrowserRecord,
-        ];
-      }),
-    ),
-  };
+  const result = BrowserIndexStateSchema.safeParse(value);
+  return result.success ? result.data : { browsersById: {} };
 }
 
 export function trimNonEmpty(value: string | null | undefined): string | null {
@@ -104,9 +110,20 @@ export function normalizeBrowserUrl(value: string | null | undefined): string {
   return `https://${trimmed}`;
 }
 
+export function resolveBrowserRoutingMode(
+  record: Pick<BrowserRecord, "routingMode"> | null | undefined,
+  isRemoteHost: boolean,
+): BrowserRoutingMode {
+  if (!isRemoteHost) {
+    return "local";
+  }
+  return record?.routingMode === "local" ? "local" : "host";
+}
+
 export function createBrowserRecord(input: {
   browserId: string;
   initialUrl: string | null | undefined;
+  routingMode?: BrowserRoutingMode;
   now: number;
 }): BrowserRecord {
   return {
@@ -119,6 +136,7 @@ export function createBrowserRecord(input: {
     faviconUrl: null,
     lastError: null,
     viewport: RESPONSIVE_BROWSER_VIEWPORT,
+    ...(input.routingMode ? { routingMode: input.routingMode } : {}),
     createdAt: input.now,
   };
 }
@@ -155,6 +173,7 @@ export function applyBrowserPatch<S extends BrowserIndexState>(
     nextRecord.canGoForward === existing.canGoForward &&
     nextRecord.faviconUrl === existing.faviconUrl &&
     nextRecord.lastError === existing.lastError &&
+    nextRecord.routingMode === existing.routingMode &&
     browserViewportsEqual(nextRecord.viewport, existing.viewport)
   ) {
     return state;

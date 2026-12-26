@@ -1,8 +1,8 @@
 ---
 title: Hub FAQ
-description: Common questions about projects, connections, configuration, and daemons in Paseo Hub.
+description: Common questions about triggers, providers, integrations, daemons, and replies in Paseo Hub.
 nav: FAQ
-order: 77
+order: 84
 category: Hub
 ---
 
@@ -10,42 +10,50 @@ category: Hub
 
 ## Do I need Hub to use Paseo?
 
-No. Paseo runs agents on your machines without it. Hub adds what a single daemon cannot do on its own: starting agents from external activity, versioned configuration, a shared record of what ran, and team access.
+No. Paseo runs agents on your machines without Hub. Hub adds event triggers, recurring schedules, inbound webhooks, shared run history, and team access on top of your daemons.
 
-## Can one organization connect several GitHub organizations?
+## Which agent providers can Hub run?
 
-Yes. Connections belong to the organization and there is no limit on how many you add. Each gets its own slug.
+Hub runs any provider configured on your connected Paseo daemon, including Claude Code, Codex, OpenCode, Pi, and custom or plugin providers. When you create or edit a trigger, Hub queries that daemon for its available providers, models, execution modes, and thinking options.
 
-## How should I split my work into projects?
+## Where do triggers live?
 
-The way you already split it: one per product, one per team, or one per repository. A project owns one set of environments and triggers, so anything that should be configured and deployed together belongs in the same project.
+You can create and edit triggers directly in the Hub dashboard under **Triggers**, or keep them as self-contained `.paseo/triggers/*.yml` files in your repository and deploy them with `paseo hub deploy`. Both paths use the same YAML schema and validation.
 
-Projects share the organization's connections and daemons, so a new project does not mean connecting GitHub or registering a daemon again.
+## Can one organization connect multiple GitHub, Linear, Slack, or Discord workspaces?
 
-## Can two projects watch the same repository?
-
-Yes. Both run. Repositories are not owned by a project.
-
-## Can the configuration live somewhere other than the repository being watched?
-
-Yes. `filters.repo` can name any repository the organization can reach, so a private repository can hold `.paseo/hub.yml` for triggers that watch public ones. Push access to that repository grants access to the organization's connections, which is a good reason to keep it private and protected.
-
-## Can I edit configuration in the dashboard?
-
-Yes, with a manual source. A project using a GitHub source is read-only in the dashboard, since the repository is the source of truth. Switching to manual copies the active revision into the editor and stops syncing.
+Yes. Integrations belong to the organization under **Integrations**, and each connected workspace, server, or GitHub installation gets its own slug. Set `connection` on a trigger event to target one specific integration.
 
 ## Who can trigger an agent?
 
-Only the users listed in a trigger's `from_users`. It is required and cannot be empty.
+GitHub, Slack, and Discord triggers accept `from_users: ["*"]`, the value the dashboard saves for **Audience → Everyone**. To limit who can trigger a run, list the allowed logins or user IDs in `from_users`.
 
-## What happens if the daemon is offline?
+For Linear comments and assignments, **Everyone** matches no users. Choose **Specific people** and enter the allowed Linear user UUIDs in **User IDs**. See [trigger filters](/docs/hub/triggers#filters).
 
-Dispatch fails and the event is recorded as failed. Nothing is queued, so trigger it again once the daemon is back.
+`linear.issue_entered_scope` requires `filters.project` and can omit `from_users`. Inbound webhooks authenticate callers with a Bearer secret (`whsec_...`), and schedules fire on Hub's own clock.
 
-## Can an agent reply back to Slack or Discord?
+## Can an agent reply back to GitHub, Linear, Slack, or Discord?
 
-Yes, with `allow_outputs`. See the [`hub.yml` output capability reference](/docs/hub/configuration/hub-yml#output-capabilities) for reply limits and required outputs. On GitHub, agents reply through the scoped `GH_TOKEN` they already have, so `gh issue comment` works.
+Hub grants the `reply` tool when the event has an issue, pull request, or thread to reply to. A `github.push` event has no reply destination.
 
-## Can I use it without GitHub?
+Add `run.outputs` to set `max` or `required: true`, and tell the agent to call `reply` and `finish_execution` in `run.prompt`. When Hub runs over HTTPS, replies include an **Open in Paseo** link for signed-in organization members.
 
-Yes. A project with a manual configuration and a Discord or Slack connection works fine. GitHub is only needed if you want configuration synced from a repository.
+## Can a schedule or webhook post to Slack or Discord?
+
+Yes. Add [`run.tools`](/docs/hub/tools) (or configure **Integration access** in the dashboard) to grant any trigger scoped `read` or `post` tools for explicit Slack or Discord channel IDs.
+
+## What happens when a daemon is offline?
+
+When Hub accepts a provider event or inbound webhook while the target daemon is offline, Hub keeps the run queued and retries dispatch until its `max_runtime` deadline expires. If the daemon reconnects in time, the queued run starts automatically, so resending the event can start a duplicate run.
+
+Wait for **Activity** to show a terminal failure before sending a new event. Scheduled triggers continue firing at future occurrences and skip overlapping ticks while an earlier run is active.
+
+## Does logging out disconnect my daemon?
+
+No. The CLI login is a human credential stored under `PASEO_HOME`, while an enrolled daemon holds its own relationship credential.
+
+Interactive `paseo hub logout` offers to disconnect a daemon connected to the same Hub before deleting the login. Non-interactive and `--json` logout never disconnect the daemon unless you pass `--disconnect-daemon`.
+
+## Can I use Hub without GitHub?
+
+Yes. Hub works with Linear, Slack, Discord, schedules, and inbound webhooks without connecting GitHub. GitHub is needed only for GitHub triggers or [`run.github`](/docs/hub/github) repository tokens.
