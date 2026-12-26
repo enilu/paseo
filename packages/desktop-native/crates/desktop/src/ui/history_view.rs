@@ -81,6 +81,13 @@ pub(super) fn list_state(cx: &mut Context<Desktop>) -> ListState {
     list
 }
 impl Desktop {
+    pub(super) fn remeasure_chat_views(&self) {
+        self.list
+            .remeasure_items(0..self.state.timeline.entries.len());
+        for (_, saved) in &self.history_views {
+            saved.list.remeasure_items(0..saved.entries.len());
+        }
+    }
     pub(super) fn remember_history_view(&mut self) {
         if self.state.active_agent.is_empty() || self.state.timeline.epoch.is_empty() {
             return;

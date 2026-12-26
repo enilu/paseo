@@ -226,6 +226,30 @@ impl Settings {
 mod tests {
     use super::*;
     #[test]
+    fn content_width_persists_locally_without_changing_fonts_or_background() {
+        use paseo_native_client::appearance::ContentWidth;
+        let directory = std::env::var_os("PASEO_NATIVE_TEST_ROOT")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!("content-width-{}", uuid::Uuid::new_v4()));
+        let path = directory.join("settings.json");
+        let mut settings = Settings::default();
+        settings.appearance.fonts.content_font_size = 18.;
+        settings.appearance.background_opacity = 0.6;
+        for width in ContentWidth::ALL {
+            settings.appearance.content_width = width;
+            settings.save_to(&path).unwrap();
+            let restored: Settings =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(restored.appearance.content_width, width);
+            assert_eq!(restored.appearance.fonts, settings.appearance.fonts);
+            assert_eq!(restored.appearance.background_opacity, 0.6);
+            assert_eq!(restored.host().open_tabs, settings.host().open_tabs);
+        }
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(directory).unwrap();
+    }
+    #[test]
     fn font_preferences_survive_local_save_and_host_changes() {
         let directory = std::env::var_os("PASEO_NATIVE_TEST_ROOT")
             .map(PathBuf::from)

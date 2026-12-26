@@ -24,7 +24,12 @@ impl Marker {
         }
     }
 
-    fn render(&self, key: String) -> AnyElement {
+    fn render(
+        &self,
+        key: String,
+        width: paseo_native_client::appearance::ContentWidth,
+        gutter: Pixels,
+    ) -> AnyElement {
         let icon = if self.loading {
             gpui_kit::component::spinner::Spinner::new()
                 .with_size(px(12.))
@@ -39,14 +44,12 @@ impl Marker {
         div()
             .id(SharedString::from(key))
             .w_full()
-            .px_6()
+            .px(gutter)
             .py_3()
             .flex()
             .justify_center()
             .child(
-                div()
-                    .w_full()
-                    .max_w(px(800.))
+                layout_settings::content_column(width)
                     .flex()
                     .items_center()
                     .gap_2()
@@ -68,8 +71,16 @@ pub(super) struct Rows {
 }
 
 impl Rows {
-    pub fn render(&self, index: usize, key: String) -> Option<AnyElement> {
-        self.markers.get(&index).map(|marker| marker.render(key))
+    pub fn render(
+        &self,
+        index: usize,
+        key: String,
+        width: paseo_native_client::appearance::ContentWidth,
+        gutter: Pixels,
+    ) -> Option<AnyElement> {
+        self.markers
+            .get(&index)
+            .map(|marker| marker.render(key, width, gutter))
     }
 }
 

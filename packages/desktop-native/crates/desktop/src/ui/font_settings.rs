@@ -62,8 +62,7 @@ impl Desktop {
         self.font_styles = FontStyles::new(&self.settings.appearance.fonts, cx);
         self.markdown.clear();
         self.markdown_stamps.clear();
-        self.list
-            .remeasure_items(0..self.state.timeline.entries.len());
+        self.remeasure_chat_views();
         cx.notify();
     }
 

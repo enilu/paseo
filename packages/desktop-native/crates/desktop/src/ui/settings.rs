@@ -25,7 +25,7 @@ impl SettingsSection {
     fn description(self) -> &'static str {
         match self {
             Self::Connection => "管理当前 daemon 的连接地址和认证。",
-            Self::Appearance => "设置界面、内容与代码字体，以及壁纸和窗口透明效果。",
+            Self::Appearance => "设置字体、内容宽度，以及壁纸和窗口透明效果。",
             Self::Chat => "设置发送方式、聊天详细程度和提示词导航。",
             Self::Sharing => "为当前服务器保存分享服务地址。",
             Self::General => "启动恢复与本机偏好。",
@@ -417,6 +417,7 @@ impl Desktop {
                             .checked(self.settings.chat.outline)
                             .on_click(cx.listener(|this, value: &bool, window, cx| {
                                 this.settings.chat.outline = *value;
+                                this.remeasure_chat_views();
                                 this.outline_jump = None;
                                 this.outline_tick(window, cx);
                                 this.save_appearance(cx);

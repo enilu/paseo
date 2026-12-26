@@ -9,9 +9,36 @@ use std::{
 
 pub const MAX_WALLPAPER_BYTES: u64 = 20 * 1024 * 1024;
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ContentWidth {
+    #[default]
+    Default,
+    Wide,
+    Full,
+}
+impl ContentWidth {
+    pub const ALL: [Self; 3] = [Self::Default, Self::Wide, Self::Full];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Default => "默认",
+            Self::Wide => "宽版",
+            Self::Full => "全宽",
+        }
+    }
+    pub fn max_width(self) -> Option<f32> {
+        match self {
+            Self::Default => Some(820.),
+            Self::Wide => Some(1200.),
+            Self::Full => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Appearance {
+    pub content_width: ContentWidth,
     pub fonts: crate::typography::FontSettings,
     pub wallpaper: Option<PathBuf>,
     pub background_opacity: f32,
@@ -21,6 +48,7 @@ pub struct Appearance {
 impl Default for Appearance {
     fn default() -> Self {
         Self {
+            content_width: ContentWidth::default(),
             fonts: Default::default(),
             wallpaper: None,
             background_opacity: 0.75,
@@ -99,6 +127,28 @@ pub fn remove_managed_wallpaper(path: &Path, directory: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn content_width_presets_match_original_and_old_settings_keep_default() {
+        let old: Appearance = serde_json::from_str(r#"{"background_opacity":0.6}"#).unwrap();
+        assert_eq!(old.content_width, ContentWidth::Default);
+        assert_eq!(old.background_opacity, 0.6);
+        assert_eq!(ContentWidth::Default.max_width(), Some(820.));
+        assert_eq!(ContentWidth::Wide.max_width(), Some(1200.));
+        assert_eq!(ContentWidth::Full.max_width(), None);
+        for (width, name) in ContentWidth::ALL
+            .into_iter()
+            .zip(["default", "wide", "full"])
+        {
+            let original = Appearance {
+                content_width: width,
+                ..Default::default()
+            };
+            let json = serde_json::to_value(&original).unwrap();
+            assert_eq!(json["content_width"], name);
+            let restored: Appearance = serde_json::from_value(json).unwrap();
+            assert_eq!(restored, original);
+        }
+    }
     #[test]
     fn defaults_and_clamps_keep_old_preferences_opaque_until_enabled() {
         let mut prefs: Appearance = serde_json::from_str("{}").unwrap();

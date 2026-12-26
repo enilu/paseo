@@ -1052,7 +1052,7 @@ impl Desktop {
                 || has_attachments
                 || has_pasted);
         div()
-            .px_6()
+            .px(self.chat_gutter())
             .pt_2()
             .pb_4()
             .flex()
@@ -1060,10 +1060,8 @@ impl Desktop {
             .items_center()
             .child(self.completion_popup(cx))
             .child(
-                div()
+                self.content_column()
                     .id("composer-box")
-                    .w_full()
-                    .max_w(px(960.))
                     .p_3()
                     .border_1()
                     .border_color(rgb(BORDER))
@@ -1451,7 +1449,7 @@ impl Desktop {
             .flex()
             .flex_col()
             .items_center()
-            .px_6();
+            .px(self.chat_gutter());
         let showing_conversation = self.active_draft().is_none();
         for request in self
             .state
@@ -1461,34 +1459,35 @@ impl Desktop {
             .filter(|_| showing_conversation)
         {
             permissions = permissions.child(
-                div()
-                    .w_full()
-                    .max_w(px(800.))
+                self.content_column()
                     .child(self.permission_card(request, cx)),
             );
         }
         if self.active_draft().is_none() && transcript::is_active(&self.state) {
             main = main.child(
-                div().px_6().py_2().flex().justify_center().child(
-                    div()
-                        .w_full()
-                        .max_w(px(800.))
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            Icon::new(IconName::LoaderCircle)
-                                .size(px(14.))
-                                .text_color(rgb(MUTED)),
-                        )
-                        .child(self.fork_trigger(
-                            "running-fork".into(),
-                            self.state.active_agent.clone(),
-                            None,
-                            cx,
-                        ))
-                        .child("正在工作…"),
-                ),
+                div()
+                    .px(self.chat_gutter())
+                    .py_2()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        self.content_column()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Icon::new(IconName::LoaderCircle)
+                                    .size(px(14.))
+                                    .text_color(rgb(MUTED)),
+                            )
+                            .child(self.fork_trigger(
+                                "running-fork".into(),
+                                self.state.active_agent.clone(),
+                                None,
+                                cx,
+                            ))
+                            .child("正在工作…"),
+                    ),
             );
         }
         main = main.child(permissions).child(self.composer_view(cx));

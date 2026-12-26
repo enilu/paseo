@@ -1,3 +1,4 @@
+use super::layout_settings::{OUTLINE_LEFT, OUTLINE_RAIL_WIDTH};
 use super::*;
 use crate::config::{ChatDisplay, SendShortcut};
 use paseo_native_client::controller::SendBehavior;
@@ -328,7 +329,6 @@ impl Desktop {
             .map(|e| e.seq_start)
             .unwrap_or(u64::MAX);
         let active = prompts.iter().rposition(|(s, _)| *s <= seq);
-        const RAIL_WIDTH: f32 = 18.;
         const SLOT_HEIGHT: f32 = 14.;
         const MAX_OUTLINE_TICKS: usize = 24;
         const MAX_RAIL_HEIGHT: f32 = 340.;
@@ -337,7 +337,7 @@ impl Desktop {
         let hovered = self.outline_hovered.filter(|&i| i < total);
         let mut rail = div()
             .id("chat-outline")
-            .w(px(RAIL_WIDTH))
+            .w(px(OUTLINE_RAIL_WIDTH))
             .max_h(px(MAX_RAIL_HEIGHT))
             .overflow_y_scroll()
             .track_scroll(&self.outline_scroll)
@@ -358,7 +358,7 @@ impl Desktop {
             rail = rail.child(
                 div()
                     .id(("outline-prompt", slot))
-                    .w(px(RAIL_WIDTH))
+                    .w(px(OUTLINE_RAIL_WIDTH))
                     .h(px(SLOT_HEIGHT))
                     .flex_none()
                     .flex()
@@ -408,7 +408,7 @@ impl Desktop {
             Some(
                 div()
                     .absolute()
-                    .left(px(RAIL_WIDTH + 6.))
+                    .left(px(OUTLINE_RAIL_WIDTH + 6.))
                     .top(px(top))
                     .w(px(300.))
                     .max_h(px(88.))
@@ -427,7 +427,7 @@ impl Desktop {
         });
         div()
             .absolute()
-            .left(px(6.))
+            .left(px(OUTLINE_LEFT))
             .top(px(54.))
             .child(rail)
             .when_some(preview_card, |container, card| container.child(card))

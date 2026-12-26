@@ -53,6 +53,7 @@ mod chat_search;
 mod composer_assist;
 mod font_settings;
 mod history_view;
+mod layout_settings;
 mod message_attachments;
 mod settings;
 use conversation::{draft_key, load_drafts, share_base_for};
@@ -1207,6 +1208,7 @@ impl Desktop {
             .flex_col()
             .gap_6()
             .child(self.font_settings_view(cx))
+            .child(self.layout_settings_view(cx))
             .child(div().font_weight(FontWeight::MEDIUM).child("背景"))
             .child(background)
             .into_any_element()
@@ -2128,7 +2130,12 @@ impl Desktop {
             return marker;
         }
         if kind == "compaction"
-            && let Some(marker) = self.compactions.render(index, key.clone())
+            && let Some(marker) = self.compactions.render(
+                index,
+                key.clone(),
+                self.settings.appearance.content_width,
+                self.chat_gutter(),
+            )
         {
             return marker;
         }
@@ -2139,16 +2146,11 @@ impl Desktop {
             return div()
                 .id(SharedString::from(key))
                 .w_full()
-                .px_6()
+                .px(self.chat_gutter())
                 .py_1()
                 .flex()
                 .justify_center()
-                .child(
-                    div()
-                        .w_full()
-                        .max_w(px(800.))
-                        .child(self.turn_summary(index, cx)),
-                )
+                .child(self.content_column().child(self.turn_summary(index, cx)))
                 .into_any_element();
         }
         let body = entry.body();
@@ -2168,7 +2170,7 @@ impl Desktop {
         let mut content = div()
             .w_full()
             .min_w_0()
-            .max_w(px(if user { 660. } else { 800. }))
+            .when(user, |content| content.max_w(relative(0.85)))
             .text_size(px(if tool {
                 self.settings.appearance.fonts.code_font_size
             } else {
@@ -2335,7 +2337,7 @@ impl Desktop {
         div()
             .id(SharedString::from(key))
             .w_full()
-            .px_6()
+            .px(self.chat_gutter())
             .when(tool, |r| {
                 r.pt(px(if previous_tool { 0. } else { 2. }))
                     .pb(px(if next_tool { 0. } else { 4. }))
@@ -2345,19 +2347,12 @@ impl Desktop {
             .flex_col()
             .items_center()
             .child(
-                div()
-                    .w_full()
-                    .max_w(px(800.))
+                self.content_column()
                     .flex()
                     .when(user, |r| r.justify_end())
                     .child(content),
             )
-            .child(
-                div()
-                    .w_full()
-                    .max_w(px(800.))
-                    .child(self.turn_summary(index, cx)),
-            )
+            .child(self.content_column().child(self.turn_summary(index, cx)))
             .into_any_element()
     }
     fn permission_card(&mut self, request: Value, cx: &mut Context<Self>) -> AnyElement {

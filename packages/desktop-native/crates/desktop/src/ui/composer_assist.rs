@@ -449,9 +449,8 @@ impl Desktop {
             CompletionTrigger::Slash { .. } => "斜杠命令（Tab / Enter 插入，Esc 关闭）",
             CompletionTrigger::Mention { .. } => "文件引用（Tab / Enter 插入，Esc 关闭）",
         };
-        let mut list = div()
-            .w_full()
-            .max_w(px(960.))
+        let mut list = self
+            .content_column()
             .mb_1()
             .p_1()
             .rounded_md()
