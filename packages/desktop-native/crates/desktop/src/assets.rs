@@ -25,7 +25,8 @@ gpui_kit::assets::icon_assets!(
         Workflow,
         Settings2,
         Scissors,
-        ArrowRightLeft
+        ArrowRightLeft,
+        FileText
     ]
 );
 

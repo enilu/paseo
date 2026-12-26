@@ -9,8 +9,25 @@ struct TabDrag {
 }
 
 impl Desktop {
+    pub(super) fn visible_workspace_tabs(&self, workspace: &str) -> Vec<String> {
+        workspace_tabs::visible_ids(
+            &self.state,
+            &self.open_tabs,
+            &self.settings.host(),
+            workspace,
+        )
+    }
+
+    pub(super) fn reconcile_workspace_tab_order(&mut self) -> bool {
+        let workspace = text(&self.current_agent(), "workspaceId").to_owned();
+        let ids = self.visible_workspace_tabs(&workspace);
+        workspace_tabs::remember_order(self.settings.host_mut(), &ids)
+    }
+
     pub(super) fn tabs_view(&self, cx: &mut Context<Self>) -> AnyElement {
-        if self.open_tabs.is_empty()
+        let current = self.current_agent();
+        let visible_ids = self.visible_workspace_tabs(text(&current, "workspaceId"));
+        if visible_ids.is_empty()
             && !self
                 .fork_drafts
                 .iter()
@@ -30,19 +47,7 @@ impl Desktop {
             .border_color(rgb(BORDER).alpha(0.65))
             .px_3()
             .gap_1();
-        let current = self.current_agent();
         let view = cx.entity().downgrade();
-        let visible_ids: Vec<String> = self
-            .open_tabs
-            .iter()
-            .filter(|id| {
-                self.state
-                    .agents
-                    .iter()
-                    .any(|a| text(a, "id") == *id && a["workspaceId"] == current["workspaceId"])
-            })
-            .cloned()
-            .collect();
         for id in &visible_ids {
             let title = self
                 .state
@@ -193,17 +198,12 @@ impl Desktop {
         tabs.into_any_element()
     }
     fn reorder_tab(&mut self, from_id: &str, to_id: &str, cx: &mut Context<Self>) {
-        let Some(from_idx) = self.open_tabs.iter().position(|id| id == from_id) else {
-            return;
-        };
-        let Some(to_idx) = self.open_tabs.iter().position(|id| id == to_id) else {
-            return;
-        };
-        let moved = self.open_tabs.remove(from_idx);
-        self.open_tabs.insert(to_idx, moved);
-        self.settings.host_mut().open_tabs = self.open_tabs.clone();
-        self.save_settings_async();
-        cx.notify();
+        let workspace = text(&self.current_agent(), "workspaceId").to_owned();
+        let visible = self.visible_workspace_tabs(&workspace);
+        if workspace_tabs::reorder(self.settings.host_mut(), &visible, from_id, to_id) {
+            self.save_settings_async();
+            cx.notify();
+        }
     }
     pub(super) fn close_other_tabs(&mut self, keep_id: &str, cx: &mut Context<Self>) {
         let workspace = self
@@ -213,26 +213,21 @@ impl Desktop {
             .find(|a| text(a, "id") == keep_id)
             .map(|a| a["workspaceId"].clone())
             .unwrap_or(Value::Null);
-        let to_close: Vec<String> = self
-            .open_tabs
-            .iter()
-            .filter(|id| {
-                id.as_str() != keep_id
-                    && self
-                        .state
-                        .agents
-                        .iter()
-                        .any(|a| text(a, "id") == id.as_str() && a["workspaceId"] == workspace)
-            })
-            .cloned()
-            .collect();
+        let to_close = self
+            .visible_workspace_tabs(workspace.as_str().unwrap_or_default())
+            .into_iter()
+            .filter(|id| id != keep_id)
+            .collect::<Vec<_>>();
+        let previous_len = self.open_tabs.len();
         for id in to_close {
             self.record_closed_tab(&id);
             self.open_tabs.retain(|t| t != &id);
         }
         self.settings.host_mut().open_tabs = self.open_tabs.clone();
         self.save_settings_async();
-        self.sync_open_tabs();
+        if previous_len != self.open_tabs.len() {
+            self.sync_open_tabs();
+        }
         if self.state.active_agent != keep_id {
             self.dispatch(Command::Open(keep_id.to_string()), cx);
         }
@@ -246,17 +241,7 @@ impl Desktop {
             .find(|a| text(a, "id") == from_id)
             .map(|a| a["workspaceId"].clone())
             .unwrap_or(Value::Null);
-        let visible: Vec<String> = self
-            .open_tabs
-            .iter()
-            .filter(|id| {
-                self.state
-                    .agents
-                    .iter()
-                    .any(|a| text(a, "id") == id.as_str() && a["workspaceId"] == workspace)
-            })
-            .cloned()
-            .collect();
+        let visible = self.visible_workspace_tabs(workspace.as_str().unwrap_or_default());
         let Some(pos) = visible.iter().position(|id| id == from_id) else {
             return;
         };
@@ -265,19 +250,23 @@ impl Desktop {
             return;
         }
         let closing_active = to_close.iter().any(|id| id == &self.state.active_agent);
+        let previous_len = self.open_tabs.len();
         for id in to_close {
             self.record_closed_tab(&id);
             self.open_tabs.retain(|t| t != &id);
         }
         self.settings.host_mut().open_tabs = self.open_tabs.clone();
         self.save_settings_async();
-        self.sync_open_tabs();
+        if previous_len != self.open_tabs.len() {
+            self.sync_open_tabs();
+        }
         if closing_active {
             self.dispatch(Command::Open(from_id.to_string()), cx);
         }
         cx.notify();
     }
     fn record_closed_tab(&mut self, target: &str) {
+        workspace_tabs::dismiss(self.settings.host_mut(), target);
         self.closed_tabs.retain(|id| id != target);
         self.closed_tabs.push(target.to_string());
         if self.closed_tabs.len() > 20 {
@@ -288,29 +277,30 @@ impl Desktop {
         if self.state.busy || target.is_empty() {
             return;
         }
-        let index = self
-            .open_tabs
+        let workspace = self
+            .state
+            .agents
             .iter()
-            .position(|id| id == target)
-            .unwrap_or(0);
-        if self.open_tabs.iter().any(|id| id == target) {
-            self.record_closed_tab(target);
-        }
+            .find(|a| text(a, "id") == target)
+            .map(|a| text(a, "workspaceId"))
+            .unwrap_or_default()
+            .to_owned();
+        let visible = self.visible_workspace_tabs(&workspace);
+        let Some(index) = visible.iter().position(|id| id == target) else {
+            return;
+        };
+        self.record_closed_tab(target);
+        let previous_len = self.open_tabs.len();
         self.open_tabs.retain(|id| id != target);
         self.settings.host_mut().open_tabs = self.open_tabs.clone();
         self.save_settings_async();
-        self.sync_open_tabs();
+        if previous_len != self.open_tabs.len() {
+            self.sync_open_tabs();
+        }
         if self.state.active_agent == target && self.active_fork_draft.is_none() {
-            let workspace = self.current_agent()["workspaceId"].clone();
-            let same_workspace = self
-                .open_tabs
-                .iter()
-                .find(|id| {
-                    self.state
-                        .agents
-                        .iter()
-                        .any(|a| text(a, "id") == *id && a["workspaceId"] == workspace)
-                })
+            let remaining = self.visible_workspace_tabs(&workspace);
+            let same_workspace = remaining
+                .get(index.min(remaining.len().saturating_sub(1)))
                 .cloned();
             if let Some(id) = same_workspace.or_else(|| {
                 self.open_tabs
@@ -328,14 +318,23 @@ impl Desktop {
         if !self.state.ready || (self.state.busy && !self.state.view_loading) {
             return;
         }
-        while let Some(id) = self.closed_tabs.pop() {
+        loop {
+            let restored = self.closed_tabs.pop().or_else(|| {
+                let prefs = self.settings.host();
+                let workspace = text(&self.current_agent(), "workspaceId").to_owned();
+                workspace_tabs::restore_candidate(&self.state, &prefs, &workspace)
+            });
+            let Some(id) = restored else {
+                return;
+            };
             if self.state.agents.iter().any(|a| text(a, "id") == id) {
+                workspace_tabs::explicitly_open(self.settings.host_mut(), &id);
                 if !self.open_tabs.contains(&id) {
                     self.open_tabs.push(id.clone());
                     self.settings.host_mut().open_tabs = self.open_tabs.clone();
-                    self.save_settings_async();
                     self.sync_open_tabs();
                 }
+                self.save_settings_async();
                 if self.active_fork_draft.is_some() {
                     self.leave_fork_draft(window, cx);
                 }

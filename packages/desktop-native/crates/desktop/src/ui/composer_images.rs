@@ -309,6 +309,7 @@ impl Desktop {
         }
         let sent_key = format!("sent:{}", draft_key(&self.settings.endpoint, message));
         self.attachments.insert(sent_key, items);
+        self.remeasure_attachment_message(message);
         self.persist_attachments();
     }
     pub(super) fn sent_attachments(&mut self, key: &str, message: &str) {

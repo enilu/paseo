@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 pub const DEFAULT_SIDEBAR_WIDTH: f32 = 320.;
@@ -23,14 +23,37 @@ pub struct HostSettings {
     pub share_base: String,
     pub active_agent: String,
     pub open_tabs: Vec<String>,
+    pub tab_order: Vec<String>,
+    pub dismissed_tabs: HashSet<String>,
     pub workspace_agents: HashMap<String, String>,
     pub pinned_collapsed: bool,
-    pub sidebar_group_by_status: bool,
+    pub sidebar_grouping: SidebarGrouping,
     pub sidebar_show_branch: bool,
     pub pinned_order: Vec<String>,
     pub project_order: Vec<String>,
     pub provider_preferences: HashMap<String, ProviderPreference>,
     pub favorite_models: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarGrouping {
+    #[default]
+    Recent,
+    Project,
+    Status,
+}
+
+impl SidebarGrouping {
+    pub const ALL: [Self; 3] = [Self::Recent, Self::Project, Self::Status];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Recent => "最近活动",
+            Self::Project => "按项目分组",
+            Self::Status => "按状态分组",
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -202,6 +225,44 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn workspace_tab_order_and_dismissals_persist_per_host() {
+        let mut settings = Settings {
+            endpoint: "wss://one.example/ws".into(),
+            ..Default::default()
+        };
+        settings.host_mut().tab_order = vec!["a".into(), "b".into()];
+        settings.host_mut().dismissed_tabs.insert("b".into());
+        settings.host_mut().open_tabs = vec!["a".into()];
+        settings.endpoint = "wss://two.example/ws".into();
+        assert!(settings.host().dismissed_tabs.is_empty());
+        settings.host_mut().tab_order = vec!["b".into(), "a".into()];
+        let mut restored: Settings =
+            serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        assert!(restored.host().dismissed_tabs.is_empty());
+        assert_eq!(restored.host().tab_order, ["b", "a"]);
+        restored.endpoint = "wss://one.example/ws".into();
+        assert_eq!(restored.host().tab_order, ["a", "b"]);
+        assert!(restored.host().dismissed_tabs.contains("b"));
+        assert_eq!(restored.host().open_tabs, ["a"]);
+    }
+    #[test]
+    fn sidebar_display_defaults_and_preferences_round_trip() {
+        let defaults: HostSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(defaults.sidebar_grouping, SidebarGrouping::Recent);
+        assert!(!defaults.sidebar_show_branch);
+        for grouping in SidebarGrouping::ALL {
+            let prefs = HostSettings {
+                sidebar_grouping: grouping,
+                sidebar_show_branch: true,
+                ..Default::default()
+            };
+            let restored: HostSettings =
+                serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
+            assert_eq!(restored.sidebar_grouping, grouping);
+            assert!(restored.sidebar_show_branch);
+        }
+    }
     #[test]
     fn pinned_order_persists_per_host_and_legacy_settings_default_to_no_custom_order() {
         let legacy: HostSettings = serde_json::from_str("{}").unwrap();

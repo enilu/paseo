@@ -46,11 +46,13 @@ mod questions_ui;
 mod sidebar;
 mod sidebar_actions;
 mod transcript;
+mod workspace_tabs;
 use chrome::DialogKind;
 mod chat_preferences;
 mod chat_search;
 mod composer_assist;
 mod history_view;
+mod message_attachments;
 mod settings;
 use conversation::{draft_key, load_drafts, share_base_for};
 use settings::SettingsSection;
@@ -1227,8 +1229,11 @@ impl Desktop {
             if !self.state.ready || self.state.busy {
                 return;
             }
-            if let Some(worker) = &self.worker {
-                worker.views.send_replace(Some(id));
+            if let Some(views) = self.worker.as_ref().map(|worker| worker.views.clone()) {
+                if workspace_tabs::explicitly_open(self.settings.host_mut(), &id) {
+                    self.save_settings_async();
+                }
+                views.send_replace(Some(id));
                 self.state.view_loading = true;
                 self.local_error.clear();
             }
@@ -1321,6 +1326,9 @@ impl Desktop {
             self.local_error = e.to_string();
             cx.notify();
             return;
+        }
+        if self.settings.endpoint != settings.endpoint {
+            self.closed_tabs.clear();
         }
         self.settings = settings;
         if unchanged {
@@ -1604,6 +1612,7 @@ impl Desktop {
             }
         }
         let workspace_changed = !Arc::ptr_eq(&self.state.workspaces, &state.workspaces);
+        let agents_changed = !Arc::ptr_eq(&self.state.agents, &state.agents);
         let providers_changed = !Arc::ptr_eq(&self.state.providers, &state.providers);
         let permissions_changed = self.state.permissions != state.permissions;
         let config_changed = {
@@ -1748,6 +1757,7 @@ impl Desktop {
             self.last_derived_len = entries_len;
             self.last_derived_active = active_now;
         }
+        let mut tab_preferences_changed = false;
         if self.state.ready {
             let previous_tabs_len = self.open_tabs.len();
             self.open_tabs
@@ -1755,12 +1765,21 @@ impl Desktop {
             let mut tabs_changed = self.open_tabs.len() != previous_tabs_len;
             if !self.state.active_agent.is_empty()
                 && !self.open_tabs.contains(&self.state.active_agent)
+                && !self
+                    .settings
+                    .host()
+                    .dismissed_tabs
+                    .contains(&self.state.active_agent)
             {
                 self.open_tabs.push(self.state.active_agent.clone());
                 tabs_changed = true;
             }
             if tabs_changed {
                 self.sync_open_tabs();
+            }
+            tab_preferences_changed = tabs_changed;
+            if switched || became_ready || agents_changed {
+                tab_preferences_changed |= self.reconcile_workspace_tab_order();
             }
         }
         if (switched || became_ready) && !self.state.active_agent.is_empty() {
@@ -1782,14 +1801,26 @@ impl Desktop {
             }
         }
         if switched {
-            self.settings.host_mut().active_agent = self.state.active_agent.clone();
+            let dismissed = self
+                .settings
+                .host()
+                .dismissed_tabs
+                .contains(&self.state.active_agent);
+            self.settings.host_mut().active_agent = if dismissed {
+                String::new()
+            } else {
+                self.state.active_agent.clone()
+            };
             let agent = self.current_agent();
-            if let Some(workspace) = agent["workspaceId"].as_str() {
+            if !dismissed && let Some(workspace) = agent["workspaceId"].as_str() {
                 self.settings
                     .host_mut()
                     .workspace_agents
                     .insert(workspace.into(), self.state.active_agent.clone());
             }
+            self.settings.host_mut().open_tabs = self.open_tabs.clone();
+            self.save_settings_async();
+        } else if tab_preferences_changed {
             self.settings.host_mut().open_tabs = self.open_tabs.clone();
             self.save_settings_async();
         }
@@ -2123,6 +2154,7 @@ impl Desktop {
             });
         if user {
             content = content.child(self.message_images(&entry.item, cx));
+            content = content.child(self.message_attachments(&entry.item, &key));
         }
         if !user && !assistant {
             let title = if kind == "reasoning" {

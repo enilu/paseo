@@ -25,6 +25,22 @@ fn pull_request_checks(pull_request: &Value) -> &str {
     text(pull_request, "checksStatus")
 }
 
+fn workspace_metadata(
+    workspace: &Value,
+    show_branch: bool,
+) -> (Option<String>, Option<(&'static str, u32)>) {
+    let branch = show_branch
+        .then(|| text(&workspace["gitRuntime"], "currentBranch").to_owned())
+        .filter(|branch| !branch.is_empty());
+    let checks = match pull_request_checks(&workspace["githubRuntime"]["pullRequest"]) {
+        "success" => Some(("PR 通过", status_color("attention"))),
+        "failure" => Some(("PR 失败", status_color("failed"))),
+        "pending" => Some(("PR 检查中", status_color("needs_input"))),
+        _ => None,
+    };
+    (branch, checks)
+}
+
 fn initial(title: &str) -> String {
     let title: String = title.trim().nfc().collect();
     let first = title.graphemes(true).next().unwrap_or("?");
@@ -229,37 +245,10 @@ impl Desktop {
     }
     pub(super) fn sidebar_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let prefs = self.settings.host();
-        let group_by_status = prefs.sidebar_group_by_status && !self.show_archived;
-        let all_projects = group_by_status.then(|| {
-            self.state
-                .projects
-                .iter()
-                .map(|p| text(p, "id").to_owned())
-                .chain(
-                    self.state
-                        .workspaces
-                        .iter()
-                        .map(|w| text(w, "projectId").to_owned()),
-                )
-                .chain(std::iter::once("unassigned".into()))
-                .collect()
-        });
-        let rows = navigation::sidebar_rows(
-            &self.state,
-            &self.search.read(cx).value(),
-            self.show_archived,
-            all_projects.as_ref().unwrap_or(&self.projects_open),
-            self.settings.host().pinned_collapsed,
-            &self.settings.host().pinned_order,
-            &self.settings.host().project_order,
-        );
-        let rows = if group_by_status {
-            navigation::group_sidebar_by_status(rows)
-        } else {
-            rows
-        };
+        let rows = self.visible_sidebar(cx);
         let count = rows.len();
         let view = cx.entity().downgrade();
+        let display_view = view.clone();
         let sidebar_width = self.settings.normalized_sidebar_width();
         let sidebar_body = div()
             .w(px(sidebar_width))
@@ -325,46 +314,50 @@ impl Desktop {
                             })),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                Button::new("sidebar-group")
-                                    .ghost()
-                                    .small()
-                                    .label(if group_by_status {
-                                        "按状态分组"
-                                    } else {
-                                        "按项目分组"
-                                    })
-                                    .disabled(self.show_archived)
-                                    .tooltip("切换侧栏分组方式")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let prefs = this.settings.host_mut();
-                                        prefs.sidebar_group_by_status =
-                                            !prefs.sidebar_group_by_status;
-                                        this.save_settings_async();
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Button::new("sidebar-branch")
-                                    .ghost()
-                                    .small()
-                                    .tooltip("显示工作区分支和 PR 检查状态")
-                                    .label(if prefs.sidebar_show_branch {
-                                        "隐藏分支"
-                                    } else {
-                                        "显示分支"
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let prefs = this.settings.host_mut();
-                                        prefs.sidebar_show_branch = !prefs.sidebar_show_branch;
-                                        this.save_settings_async();
-                                        cx.notify();
-                                    })),
-                            ),
+                        div().flex().justify_end().child(
+                            Button::new("sidebar-display")
+                                .ghost()
+                                .small()
+                                .label("显示选项")
+                                .icon(gpui_kit::assets::IconName::Settings2)
+                                .accessibility_label("侧栏显示选项")
+                                .dropdown_menu_with_anchor(
+                                    Anchor::BottomRight,
+                                    move |menu, _, _| {
+                                        let mut menu = menu.label("分组方式");
+                                        for mode in crate::config::SidebarGrouping::ALL {
+                                            let view = display_view.clone();
+                                            menu = menu.item(
+                                                PopupMenuItem::new(mode.label())
+                                                    .checked(prefs.sidebar_grouping == mode)
+                                                    .on_click(move |_, _, cx| {
+                                                        let _ = view.update(cx, |this, cx| {
+                                                            this.settings
+                                                                .host_mut()
+                                                                .sidebar_grouping = mode;
+                                                            this.save_settings_async();
+                                                            cx.notify();
+                                                        });
+                                                    }),
+                                            );
+                                        }
+                                        let view = display_view.clone();
+                                        menu.separator().item(
+                                            PopupMenuItem::new("显示分支")
+                                                .checked(prefs.sidebar_show_branch)
+                                                .on_click(move |_, _, cx| {
+                                                    let _ = view.update(cx, |this, cx| {
+                                                        let prefs = this.settings.host_mut();
+                                                        prefs.sidebar_show_branch =
+                                                            !prefs.sidebar_show_branch;
+                                                        this.save_settings_async();
+                                                        cx.notify();
+                                                    });
+                                                }),
+                                        )
+                                    },
+                                ),
+                        ),
                     )
                     .when(self.search_visible, |r| {
                         r.child(
@@ -586,7 +579,7 @@ impl Desktop {
                 .into_any_element();
         }
         let kind = row.kind;
-        let metadata = (kind == Kind::Workspace && self.settings.host().sidebar_show_branch)
+        let metadata = (kind == Kind::Workspace)
             .then(|| {
                 self.state
                     .workspaces
@@ -594,17 +587,11 @@ impl Desktop {
                     .find(|workspace| workspace["id"] == row.id)
             })
             .flatten();
-        let branch = metadata
-            .map(|workspace| text(&workspace["gitRuntime"], "currentBranch").to_owned())
-            .filter(|branch| !branch.is_empty());
-        let checks = metadata.and_then(|workspace| {
-            match pull_request_checks(&workspace["githubRuntime"]["pullRequest"]) {
-                "success" => Some(("通过", status_color("attention"))),
-                "failure" => Some(("失败", status_color("failed"))),
-                "pending" => Some(("检查中", status_color("needs_input"))),
-                _ => None,
-            }
-        });
+        let (branch, checks) = metadata
+            .map(|workspace| {
+                workspace_metadata(workspace, self.settings.host().sidebar_show_branch)
+            })
+            .unwrap_or_default();
         let hover_group = SharedString::from(format!("sidebar-hover-{}", row.id));
         let id = row.id.clone();
         let active = if kind == Kind::Workspace {
@@ -684,6 +671,7 @@ impl Desktop {
             .min_w_0()
             .h(px(34.))
             .px_2()
+            .py_0()
             .justify_start()
             .accessibility_label(format!(
                 "{} {}",
@@ -710,21 +698,27 @@ impl Desktop {
                         div()
                             .min_w_0()
                             .flex_1()
-                            .truncate()
-                            .text_size(px(14.))
-                            .text_color(rgb(if active { TEXT } else { MUTED }))
-                            .child(row.title.clone()),
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(14.))
+                                    .line_height(px(18.))
+                                    .text_color(rgb(if active { TEXT } else { MUTED }))
+                                    .child(row.title.clone()),
+                            )
+                            .when_some(branch, |column, branch| {
+                                column.child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(11.))
+                                        .line_height(px(12.))
+                                        .text_color(rgb(MUTED))
+                                        .child(branch),
+                                )
+                            }),
                     )
-                    .when_some(branch, |line, branch| {
-                        line.child(
-                            div()
-                                .max_w(px(90.))
-                                .truncate()
-                                .text_size(px(11.))
-                                .text_color(rgb(MUTED))
-                                .child(branch),
-                        )
-                    })
                     .when_some(checks, |line, (label, color)| {
                         line.child(
                             div()
@@ -746,7 +740,8 @@ impl Desktop {
                         if this.current_agent()["workspaceId"] == id {
                             return;
                         }
-                        let remembered = this.settings.host().workspace_agents.get(&id).cloned();
+                        let prefs = this.settings.host();
+                        let remembered = prefs.workspace_agents.get(&id).cloned();
                         if let Some(agent) = this
                             .state
                             .agents
@@ -756,8 +751,13 @@ impl Desktop {
                                     && (this.show_archived == a["archivedAt"].is_string())
                             })
                             .max_by(|a, b| {
-                                (remembered.as_deref() == Some(text(a, "id")))
-                                    .cmp(&(remembered.as_deref() == Some(text(b, "id"))))
+                                let hidden = &prefs.dismissed_tabs;
+                                (!hidden.contains(text(a, "id")))
+                                    .cmp(&(!hidden.contains(text(b, "id"))))
+                                    .then(
+                                        (remembered.as_deref() == Some(text(a, "id")))
+                                            .cmp(&(remembered.as_deref() == Some(text(b, "id")))),
+                                    )
                                     .then(text(a, "lastActivityAt").cmp(text(b, "lastActivityAt")))
                             })
                         {
@@ -1037,6 +1037,23 @@ impl Desktop {
 mod tests {
     use super::initial;
     use paseo_native_protocol::json;
+    #[test]
+    fn hiding_the_branch_keeps_pr_checks_visible_and_non_git_rows_stay_clean() {
+        for (status, label) in [
+            ("success", "PR 通过"),
+            ("failure", "PR 失败"),
+            ("pending", "PR 检查中"),
+        ] {
+            let workspace = json!({"gitRuntime":{"currentBranch":"feature/long-name"},"githubRuntime":{"pullRequest":{"checksStatus":status}}});
+            let hidden = super::workspace_metadata(&workspace, false);
+            let shown = super::workspace_metadata(&workspace, true);
+            assert_eq!(hidden.0, None);
+            assert_eq!(shown.0.as_deref(), Some("feature/long-name"));
+            assert_eq!(hidden.1, shown.1);
+            assert_eq!(hidden.1.unwrap().0, label);
+        }
+        assert_eq!(super::workspace_metadata(&json!({}), true), (None, None));
+    }
     #[test]
     fn detailed_pr_checks_outrank_the_summary() {
         assert_eq!(

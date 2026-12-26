@@ -1,4 +1,5 @@
 //! Project/workspace navigation is independent of the currently open conversation.
+use crate::config::{HostSettings, SidebarGrouping};
 use paseo_native_client::Snapshot;
 use paseo_native_protocol::{Value, text};
 use std::collections::{HashMap, HashSet};
@@ -219,6 +220,113 @@ pub(super) fn sidebar_rows(
     }
     result
 }
+/// Pure presentation over the current directory snapshot: no requests or view changes.
+pub(super) fn display_rows(
+    state: &Snapshot,
+    query: &str,
+    archived: bool,
+    projects_open: &HashSet<String>,
+    prefs: &HostSettings,
+) -> Vec<Row> {
+    let all_projects = (prefs.sidebar_grouping != SidebarGrouping::Project).then(|| {
+        state
+            .projects
+            .iter()
+            .map(|p| text(p, "projectId").to_owned())
+            .chain(
+                state
+                    .workspaces
+                    .iter()
+                    .map(|w| text(w, "projectId").to_owned()),
+            )
+            .chain(std::iter::once("unassigned".into()))
+            .collect::<HashSet<_>>()
+    });
+    let rows = sidebar_rows(
+        state,
+        query,
+        archived,
+        all_projects.as_ref().unwrap_or(projects_open),
+        prefs.pinned_collapsed,
+        &prefs.pinned_order,
+        &prefs.project_order,
+    );
+    if prefs.sidebar_grouping == SidebarGrouping::Project {
+        return rows;
+    }
+    let (mut pinned, rest): (Vec<_>, Vec<_>) =
+        rows.into_iter().partition(|r| r.pinned || r.id == "pinned");
+    let mut rest = rest
+        .into_iter()
+        .filter(|r| matches!(r.kind, Kind::Workspace | Kind::Agent))
+        .collect::<Vec<_>>();
+    let timestamp = |value: &Value, fields: &[&str]| {
+        fields
+            .iter()
+            .filter_map(|field| chrono::DateTime::parse_from_rfc3339(text(value, field)).ok())
+            .map(|t| t.timestamp_millis())
+            .max()
+            .unwrap_or(i64::MIN)
+    };
+    let mut activity = state
+        .workspaces
+        .iter()
+        .map(|w| {
+            (
+                text(w, "id"),
+                timestamp(w, &["activityAt", "lastUserMessageAt", "createdAt"]),
+            )
+        })
+        .collect::<HashMap<_, _>>();
+    let mut agent_activity = HashMap::new();
+    for agent in state
+        .agents
+        .iter()
+        .filter(|a| a["archivedAt"].is_string() == archived)
+    {
+        let at = timestamp(agent, &["lastActivityAt"]);
+        agent_activity.insert(text(agent, "id"), at);
+        activity
+            .entry(text(agent, "workspaceId"))
+            .and_modify(|t| *t = (*t).max(at))
+            .or_insert(at);
+    }
+    let at = |row: &Row| {
+        if row.kind == Kind::Workspace {
+            activity.get(row.id.as_str())
+        } else {
+            agent_activity.get(row.id.as_str())
+        }
+        .copied()
+        .unwrap_or(i64::MIN)
+    };
+    rest.sort_by(|a, b| at(b).cmp(&at(a)).then(a.id.cmp(&b.id)));
+    if prefs.sidebar_grouping == SidebarGrouping::Status {
+        pinned.extend(rest);
+        return group_sidebar_by_status(pinned);
+    }
+    if !rest.is_empty() {
+        pinned.push(Row::new(Kind::Section, "recent", "最近活动", "", 0));
+        pinned.extend(rest.into_iter().map(|mut row| {
+            row.depth = 0;
+            row
+        }));
+    } else if pinned.is_empty() {
+        pinned.push(Row::new(
+            Kind::Hint,
+            "empty-recent",
+            if query.trim().is_empty() {
+                "暂无工作区"
+            } else {
+                "没有匹配的工作区或会话"
+            },
+            "",
+            0,
+        ));
+    }
+    pinned
+}
+
 pub(super) fn group_sidebar_by_status(rows: Vec<Row>) -> Vec<Row> {
     let (mut grouped, rest): (Vec<_>, Vec<_>) = rows
         .into_iter()
@@ -515,6 +623,110 @@ mod tests {
     use super::*;
     use paseo_native_protocol::json;
     use std::sync::Arc;
+    fn recent_directory() -> Snapshot {
+        Snapshot {
+            active_agent:"unchanged".into(),
+            projects:vec![json!({"projectId":"p","projectDisplayName":"Alpha"}),json!({"projectId":"q","projectDisplayName":"Beta"})].into(),
+            workspaces:vec![
+                json!({"id":"pin-a","name":"Pin A","projectId":"p","pinnedAt":"2026-12-25T00:00:00Z"}),
+                json!({"id":"pin-b","name":"Pin B","projectId":"q","pinnedAt":"2026-12-24T00:00:00Z"}),
+                json!({"id":"old","name":"needle","projectId":"p","createdAt":"2026-12-01T00:00:00Z","activityAt":"2026-12-25T10:00:00+08:00","status":"needs_input"}),
+                json!({"id":"new","name":"New","projectId":"q","createdAt":"2026-12-20T00:00:00Z","activityAt":"2026-12-25T03:00:00Z","status":"running"}),
+                json!({"id":"idle","name":"No activity","projectId":"p","activityAt":"invalid"}),
+            ].into(),
+            agents:vec![
+                json!({"id":"a","workspaceId":"old","lastActivityAt":"2026-12-25T02:00:00Z","status":"idle"}),
+                json!({"id":"archived","workspaceId":"old","lastActivityAt":"2099-01-01T00:00:00Z","archivedAt":"2026-12-25"}),
+            ].into(),
+            ..Default::default()
+        }
+    }
+    fn workspace_ids(rows: &[Row]) -> Vec<&str> {
+        rows.iter()
+            .filter(|r| r.kind == Kind::Workspace)
+            .map(|r| r.id.as_str())
+            .collect()
+    }
+    #[test]
+    fn recent_activity_keeps_pin_order_and_reacts_to_existing_directory_updates() {
+        let mut state = recent_directory();
+        let prefs = HostSettings {
+            pinned_order: vec!["pin-b".into(), "pin-a".into()],
+            ..Default::default()
+        };
+        let rows = display_rows(&state, "", false, &HashSet::new(), &prefs);
+        assert_eq!(
+            workspace_ids(&rows),
+            ["pin-b", "pin-a", "new", "old", "idle"]
+        );
+        assert!(rows.iter().all(|r| r.kind != Kind::Project && r.depth == 0));
+        assert_eq!(
+            rows.iter()
+                .filter(|r| r.kind == Kind::Section)
+                .map(|r| r.title.as_str())
+                .collect::<Vec<_>>(),
+            ["已置顶", "最近活动"]
+        );
+        assert_eq!(state.active_agent, "unchanged");
+        Arc::make_mut(&mut state.agents)[0]["lastActivityAt"] = json!("2026-12-25T04:00:00Z");
+        let updated = display_rows(&state, "", false, &HashSet::new(), &prefs);
+        assert_eq!(
+            workspace_ids(&updated),
+            ["pin-b", "pin-a", "old", "new", "idle"]
+        );
+        assert_eq!(state.active_agent, "unchanged");
+    }
+    #[test]
+    fn display_modes_keep_search_archives_collapsed_pins_and_project_expansion() {
+        let state = recent_directory();
+        let mut prefs = HostSettings::default();
+        assert_eq!(
+            workspace_ids(&display_rows(
+                &state,
+                "needle",
+                false,
+                &HashSet::new(),
+                &prefs
+            )),
+            ["old"]
+        );
+        assert_eq!(
+            workspace_ids(&display_rows(&state, "", true, &HashSet::new(), &prefs)),
+            ["old"]
+        );
+        prefs.pinned_collapsed = true;
+        let collapsed = display_rows(&state, "", false, &HashSet::new(), &prefs);
+        assert_eq!(workspace_ids(&collapsed), ["new", "old", "idle"]);
+        assert_eq!(collapsed[0].id, "pinned");
+        prefs.pinned_collapsed = false;
+        prefs.sidebar_grouping = SidebarGrouping::Project;
+        let projects = display_rows(&state, "", false, &HashSet::from(["p".into()]), &prefs);
+        assert!(
+            projects
+                .iter()
+                .any(|r| r.kind == Kind::Project && r.id == "p" && r.open)
+        );
+        assert_eq!(workspace_ids(&projects), ["pin-a", "pin-b", "old", "idle"]);
+        prefs.sidebar_grouping = SidebarGrouping::Status;
+        let status = display_rows(&state, "", false, &HashSet::new(), &prefs);
+        assert_eq!(
+            workspace_ids(&status),
+            ["pin-a", "pin-b", "old", "new", "idle"]
+        );
+        assert_eq!(
+            status
+                .iter()
+                .filter(|r| r.kind == Kind::Section)
+                .map(|r| r.id.as_str())
+                .collect::<Vec<_>>(),
+            ["pinned", "needs_input", "running", "done"]
+        );
+        assert!(
+            display_rows(&state, "not-found", false, &HashSet::new(), &prefs)
+                .iter()
+                .any(|r| r.kind == Kind::Hint)
+        );
+    }
     #[test]
     fn pending_archive_hides_pinned_and_search_rows_then_failure_restores_the_same_order() {
         let mut state = Snapshot {

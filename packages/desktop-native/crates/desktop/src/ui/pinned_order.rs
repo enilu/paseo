@@ -90,14 +90,12 @@ pub(super) fn moved(
 }
 impl Desktop {
     pub(super) fn visible_sidebar(&self, cx: &App) -> Vec<navigation::Row> {
-        navigation::sidebar_rows(
+        navigation::display_rows(
             &self.state,
             &self.search.read(cx).value(),
             self.show_archived,
             &self.projects_open,
-            self.settings.host().pinned_collapsed,
-            &self.settings.host().pinned_order,
-            &self.settings.host().project_order,
+            &self.settings.host(),
         )
     }
     pub(super) fn update_pinned_drag(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
