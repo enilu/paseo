@@ -51,6 +51,7 @@ use chrome::DialogKind;
 mod chat_preferences;
 mod chat_search;
 mod composer_assist;
+mod font_settings;
 mod history_view;
 mod message_attachments;
 mod settings;
@@ -104,6 +105,8 @@ struct OptimisticSend {
 pub struct Desktop {
     runtime: Arc<tokio::runtime::Runtime>,
     settings: Settings,
+    font_inputs: [Entity<InputState>; 5],
+    font_styles: font_settings::FontStyles,
     endpoint: Entity<InputState>,
     password: Entity<InputState>,
     composer: Entity<TextareaState>,
@@ -295,6 +298,9 @@ impl Desktop {
             };
             error.clear();
         }
+        crate::theme::apply_fonts(&settings.appearance.fonts, cx);
+        let font_inputs = font_settings::create_inputs(&settings.appearance.fonts, window, cx);
+        let font_styles = font_settings::FontStyles::new(&settings.appearance.fonts, cx);
         let password = match if preview {
             Ok(String::new())
         } else {
@@ -694,6 +700,19 @@ impl Desktop {
                 },
             ));
         }
+        for (index, input) in font_inputs.iter().enumerate() {
+            subscriptions.push(cx.subscribe_in(
+                input,
+                window,
+                move |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                        this.commit_font_field(index, window, cx)
+                    }
+                    InputEvent::Change => cx.notify(),
+                    _ => {}
+                },
+            ));
+        }
         let list = history_view::list_state(cx);
         let mut this = Self {
             runtime,
@@ -701,6 +720,8 @@ impl Desktop {
             connected_password: None,
             open_tabs: settings.host().open_tabs,
             settings,
+            font_inputs,
+            font_styles,
             fork_branch,
             workspace_path,
             sidebar_name,
@@ -1026,6 +1047,8 @@ impl Desktop {
     fn reset_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let old = self.settings.appearance.wallpaper.clone();
         self.settings.appearance = Default::default();
+        self.sync_font_inputs(window, cx);
+        self.apply_font_settings(cx);
         self.wallpaper = None;
         self.background_slider
             .update(cx, |s, cx| s.set_value(75., window, cx));
@@ -1119,66 +1142,73 @@ impl Desktop {
             .flex()
             .flex_col()
             .child(top);
-        panel
-            .child(settings::setting_row(
-                "窗口透明",
-                "透出 Windows 桌面，文字保持清晰。",
-                Checkbox::new("desktop-transparency")
-                    .accessibility_label("窗口透明，透出桌面")
-                    .label("启用")
-                    .checked(self.settings.appearance.transparent_window)
-                    .on_click(cx.listener(|this, value: &bool, window, cx| {
-                        this.settings.appearance.transparent_window = *value;
-                        this.apply_window_background(window);
-                        this.save_appearance(cx);
-                    })),
-            ))
-            .child(settings::setting_row(
-                "背景遮罩",
-                &format!(
-                    "不透明度 {:.0}% · 数值越低，背景越清晰。",
-                    self.settings.appearance.background_opacity * 100.
-                ),
-                Slider::new(&self.background_slider).w(px(220.)).disabled(
-                    self.wallpaper.is_none() && !self.settings.appearance.transparent_window,
-                ),
-            ))
-            .child(settings::setting_row(
-                "壁纸强度",
-                &format!(
-                    "不透明度 {:.0}%",
-                    self.settings.appearance.wallpaper_opacity * 100.
-                ),
-                Slider::new(&self.wallpaper_slider)
-                    .w(px(220.))
-                    .disabled(self.wallpaper.is_none()),
-            ))
-            .child(
-                div()
-                    .pt_5()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child("支持 PNG、JPEG、WebP，最大 20 MB。图片仅保存在本机。"),
-                    )
-                    .child(
-                        Button::new("reset-appearance")
-                            .label("恢复默认")
-                            .ghost()
-                            .disabled(self.appearance_busy)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.reset_appearance(window, cx)
-                                }),
-                            ),
+        let background =
+            panel
+                .child(settings::setting_row(
+                    "窗口透明",
+                    "透出 Windows 桌面，文字保持清晰。",
+                    Checkbox::new("desktop-transparency")
+                        .accessibility_label("窗口透明，透出桌面")
+                        .label("启用")
+                        .checked(self.settings.appearance.transparent_window)
+                        .on_click(cx.listener(|this, value: &bool, window, cx| {
+                            this.settings.appearance.transparent_window = *value;
+                            this.apply_window_background(window);
+                            this.save_appearance(cx);
+                        })),
+                ))
+                .child(settings::setting_row(
+                    "背景遮罩",
+                    &format!(
+                        "不透明度 {:.0}% · 数值越低，背景越清晰。",
+                        self.settings.appearance.background_opacity * 100.
                     ),
-            )
+                    Slider::new(&self.background_slider).w(px(220.)).disabled(
+                        self.wallpaper.is_none() && !self.settings.appearance.transparent_window,
+                    ),
+                ))
+                .child(settings::setting_row(
+                    "壁纸强度",
+                    &format!(
+                        "不透明度 {:.0}%",
+                        self.settings.appearance.wallpaper_opacity * 100.
+                    ),
+                    Slider::new(&self.wallpaper_slider)
+                        .w(px(220.))
+                        .disabled(self.wallpaper.is_none()),
+                ))
+                .child(
+                    div()
+                        .pt_5()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_xs()
+                                .text_color(rgb(MUTED))
+                                .child("支持 PNG、JPEG、WebP，最大 20 MB。图片仅保存在本机。"),
+                        )
+                        .child(
+                            Button::new("reset-appearance")
+                                .label("恢复默认")
+                                .ghost()
+                                .disabled(self.appearance_busy)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.reset_appearance(window, cx)
+                                })),
+                        ),
+                )
+                .into_any_element();
+        div()
+            .flex()
+            .flex_col()
+            .gap_6()
+            .child(self.font_settings_view(cx))
+            .child(div().font_weight(FontWeight::MEDIUM).child("背景"))
+            .child(background)
             .into_any_element()
     }
     fn save_settings_async(&self) {
@@ -2139,7 +2169,11 @@ impl Desktop {
             .w_full()
             .min_w_0()
             .max_w(px(if user { 660. } else { 800. }))
-            .text_size(px(if tool { 14. } else { 15. }))
+            .text_size(px(if tool {
+                self.settings.appearance.fonts.code_font_size
+            } else {
+                self.settings.appearance.fonts.content_font_size
+            }))
             .line_height(relative(if tool { 1.25 } else { 1.65 }))
             .when(user, |r| {
                 r.px_4()
@@ -2182,7 +2216,7 @@ impl Desktop {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .line_height(px(18.))
+                    .line_height(rems(18. / 14.))
                     .when(!tool || expanded, |r| r.mb(px(6.)))
                     .when(tool, |r| {
                         r.child(
@@ -2211,7 +2245,7 @@ impl Desktop {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(14.))
+                            .text_size(rems(1.))
                             .text_color(rgb(MUTED))
                             .child(title),
                     )
@@ -2232,6 +2266,7 @@ impl Desktop {
             );
         }
         if !tool || expanded {
+            let font_styles = self.font_styles.clone();
             let text_key = if user || assistant {
                 key.clone()
             } else {
@@ -2252,7 +2287,13 @@ impl Desktop {
                 cached.1.update(cx, |s, cx| s.set_text(&rendered_text, cx));
                 cached.0 = rendered_text;
             }
-            content = content.child(TextView::new(&cached.1).selectable(true).scrollable(false));
+            content = content.child(
+                TextView::new(&cached.1)
+                    .style(font_styles.markdown)
+                    .inline_code_style(font_styles.code)
+                    .selectable(true)
+                    .scrollable(false),
+            );
             // O(1) monotonic LRU stamp instead of scanning a VecDeque on every painted row.
             self.markdown_clock = self.markdown_clock.wrapping_add(1);
             self.markdown_stamps.insert(text_key, self.markdown_clock);
@@ -2347,7 +2388,7 @@ impl Desktop {
             .gap_2()
             .child(
                 div()
-                    .text_size(px(16.))
+                    .text_size(rems(16. / 14.))
                     .font_weight(FontWeight::BOLD)
                     .child(title),
             )
@@ -2524,6 +2565,7 @@ impl Render for Desktop {
             .id("desktop-root")
             .relative()
             .size_full()
+            .text_size(rems(1.))
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
                 if this.sidebar_resizing {
                     this.settings.sidebar_width = event.position.x.as_f32().clamp(

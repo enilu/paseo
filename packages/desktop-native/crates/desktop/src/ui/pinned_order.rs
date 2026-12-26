@@ -16,7 +16,7 @@ impl Render for PinnedDrag {
             .bg(rgb(SURFACE))
             .border_1()
             .border_color(rgb(BORDER))
-            .text_size(px(14.))
+            .text_size(rems(1.))
             .text_color(rgb(TEXT))
             .child(self.title.clone())
     }
@@ -37,7 +37,7 @@ impl Render for ProjectDrag {
             .bg(rgb(SURFACE))
             .border_1()
             .border_color(rgb(BORDER))
-            .text_size(px(14.))
+            .text_size(rems(1.))
             .text_color(rgb(TEXT))
             .child(self.title.clone())
     }

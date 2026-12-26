@@ -720,7 +720,7 @@ impl Desktop {
                         Input::new(&search)
                             .appearance(false)
                             .bordered(false)
-                            .text_size(px(13.))
+                            .text_size(rems(13. / 14.))
                             .w_full(),
                     )
                     .child(div().flex_1().min_h_0().flex().child(rail).child(models))

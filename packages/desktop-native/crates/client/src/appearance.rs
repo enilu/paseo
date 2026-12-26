@@ -12,6 +12,7 @@ pub const MAX_WALLPAPER_BYTES: u64 = 20 * 1024 * 1024;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Appearance {
+    pub fonts: crate::typography::FontSettings,
     pub wallpaper: Option<PathBuf>,
     pub background_opacity: f32,
     pub wallpaper_opacity: f32,
@@ -20,6 +21,7 @@ pub struct Appearance {
 impl Default for Appearance {
     fn default() -> Self {
         Self {
+            fonts: Default::default(),
             wallpaper: None,
             background_opacity: 0.75,
             wallpaper_opacity: 1.,
@@ -29,6 +31,7 @@ impl Default for Appearance {
 }
 impl Appearance {
     pub fn normalize(&mut self) {
+        self.fonts.normalize();
         self.background_opacity = finite_clamp(self.background_opacity, 0., 1., 0.75);
         self.wallpaper_opacity = finite_clamp(self.wallpaper_opacity, 0., 1., 1.);
     }
@@ -99,6 +102,7 @@ mod tests {
     #[test]
     fn defaults_and_clamps_keep_old_preferences_opaque_until_enabled() {
         let mut prefs: Appearance = serde_json::from_str("{}").unwrap();
+        assert_eq!(prefs.fonts, crate::typography::FontSettings::default());
         assert_eq!(prefs.backdrop_opacity(false), 1.);
         prefs.background_opacity = -1.;
         prefs.wallpaper_opacity = f32::NAN;

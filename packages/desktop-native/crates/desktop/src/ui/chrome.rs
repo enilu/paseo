@@ -261,7 +261,7 @@ impl Desktop {
                 .title(title)
                 .bg(rgb(SURFACE))
                 .text_color(rgb(TEXT))
-                .text_size(px(14.))
+                .text_size(rems(1.))
                 .w(px(500.))
                 .centered()
                 .child(content)
@@ -291,7 +291,7 @@ impl Desktop {
             .flex()
             .flex_col()
             .gap_4()
-            .text_size(px(14.))
+            .text_size(rems(1.))
             .text_color(rgb(TEXT));
         let error = if !self.local_error.is_empty() {
             &self.local_error
@@ -940,7 +940,7 @@ impl Desktop {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(14.))
+                    .text_size(rems(1.))
                     .font_weight(FontWeight::NORMAL)
                     .child(title),
             )
@@ -1136,7 +1136,7 @@ impl Desktop {
                             })
                             .appearance(false)
                             .bordered(false)
-                            .text_size(px(15.))
+                            .text_size(px(self.settings.appearance.fonts.content_font_size))
                             .disabled(
                                 (!self.state.ready && draft.is_none())
                                     || !active
@@ -1189,7 +1189,7 @@ impl Desktop {
             .child(
                 div()
                     .mt_2()
-                    .text_size(px(11.))
+                    .text_size(rems(11. / 14.))
                     .text_color(rgb(SUBTLE))
                     .child(if a["archivedAt"].is_string() {
                         "会话已归档，可在更多操作中恢复"
@@ -1410,7 +1410,7 @@ impl Desktop {
                     )
                     .child(
                         div()
-                            .text_size(px(20.))
+                            .text_size(rems(20. / 14.))
                             .font_weight(FontWeight::MEDIUM)
                             .child("开始一个新会话"),
                     )
@@ -1495,7 +1495,7 @@ impl Desktop {
         let content = div()
             .size_full()
             .flex()
-            .text_size(px(14.))
+            .text_size(rems(1.))
             .text_color(rgb(TEXT))
             .when(self.sidebar_visible, |r| r.child(sidebar))
             .child(main);

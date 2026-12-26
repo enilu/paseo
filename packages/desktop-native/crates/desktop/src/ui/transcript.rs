@@ -144,7 +144,7 @@ impl Desktop {
             .items_center()
             .flex_wrap()
             .gap_1()
-            .text_size(px(12.))
+            .text_size(rems(12. / 14.))
             .text_color(rgb(MUTED))
             .child(
                 Button::new(("copy-reply", index))
@@ -174,7 +174,7 @@ impl Desktop {
                         .child(
                             Label::new(label)
                                 .id(("reply-timing", index))
-                                .text_size(px(12.))
+                                .text_size(rems(12. / 14.))
                                 .text_color(rgb(MUTED)),
                         ),
                 )

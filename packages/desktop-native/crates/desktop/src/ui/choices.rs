@@ -73,14 +73,14 @@ impl SelectItem for Choice {
             .justify_center()
             .child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(rems(13. / 14.))
                     .truncate()
                     .child(self.label.clone()),
             )
             .when(!self.description.is_empty(), |r| {
                 r.child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(rems(11. / 14.))
                         .text_color(rgb(MUTED))
                         .truncate()
                         .child(self.description.clone()),

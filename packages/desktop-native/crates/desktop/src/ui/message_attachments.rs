@@ -129,14 +129,14 @@ impl Desktop {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(14.))
-                                    .line_height(px(18.))
+                                    .text_size(rems(1.))
+                                    .line_height(rems(18. / 14.))
                                     .child(file.name),
                             )
                             .child(
                                 div()
-                                    .text_size(px(12.))
-                                    .line_height(px(16.))
+                                    .text_size(rems(12. / 14.))
+                                    .line_height(rems(16. / 14.))
                                     .text_color(rgb(MUTED))
                                     .child(file.subtitle),
                             ),

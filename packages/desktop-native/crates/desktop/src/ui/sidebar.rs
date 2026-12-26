@@ -79,7 +79,7 @@ fn identity(row: &Row) -> AnyElement {
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(10.))
+        .text_size(rems(10. / 14.))
         .text_color(rgb(0xffffff))
         .child(initial(&row.title));
     if !row.status.is_empty() && row.status != "done" {
@@ -544,7 +544,7 @@ impl Desktop {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .text_size(px(12.))
+                            .text_size(rems(12. / 14.))
                             .text_color(rgb(MUTED))
                             .child("已置顶")
                             .child(
@@ -573,7 +573,7 @@ impl Desktop {
                 .px_3()
                 .flex()
                 .items_center()
-                .text_size(px(12.))
+                .text_size(rems(12. / 14.))
                 .text_color(rgb(MUTED))
                 .child(row.title)
                 .into_any_element();
@@ -703,8 +703,8 @@ impl Desktop {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(14.))
-                                    .line_height(px(18.))
+                                    .text_size(rems(1.))
+                                    .line_height(rems(18. / 14.))
                                     .text_color(rgb(if active { TEXT } else { MUTED }))
                                     .child(row.title.clone()),
                             )
@@ -712,8 +712,8 @@ impl Desktop {
                                 column.child(
                                     div()
                                         .truncate()
-                                        .text_size(px(11.))
-                                        .line_height(px(12.))
+                                        .text_size(rems(11. / 14.))
+                                        .line_height(rems(12. / 14.))
                                         .text_color(rgb(MUTED))
                                         .child(branch),
                                 )
@@ -723,7 +723,7 @@ impl Desktop {
                         line.child(
                             div()
                                 .flex_none()
-                                .text_size(px(11.))
+                                .text_size(rems(11. / 14.))
                                 .text_color(rgb(color))
                                 .child(label),
                         )

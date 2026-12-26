@@ -226,6 +226,37 @@ impl Settings {
 mod tests {
     use super::*;
     #[test]
+    fn font_preferences_survive_local_save_and_host_changes() {
+        let directory = std::env::var_os("PASEO_NATIVE_TEST_ROOT")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!("font-settings-{}", uuid::Uuid::new_v4()));
+        let path = directory.join("settings.json");
+        let mut settings = Settings::default();
+        settings.appearance.fonts = paseo_native_client::typography::FontSettings {
+            ui_font_family: "Segoe UI, 微软雅黑".into(),
+            mono_font_family: "Consolas".into(),
+            ui_base_font_size: 17.,
+            content_font_size: 19.,
+            code_font_size: 14.,
+        };
+        settings.save_to(&path).unwrap();
+        let mut restored: Settings =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(restored.appearance.fonts, settings.appearance.fonts);
+        restored.endpoint = "wss://another.example/ws".into();
+        assert_eq!(restored.appearance.fonts, settings.appearance.fonts);
+        restored.appearance.fonts = Default::default();
+        restored.save_to(&path).unwrap();
+        let reset: Settings = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            reset.appearance.fonts,
+            paseo_native_client::typography::FontSettings::default()
+        );
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(directory).unwrap();
+    }
+    #[test]
     fn workspace_tab_order_and_dismissals_persist_per_host() {
         let mut settings = Settings {
             endpoint: "wss://one.example/ws".into(),

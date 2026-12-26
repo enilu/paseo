@@ -25,7 +25,7 @@ impl SettingsSection {
     fn description(self) -> &'static str {
         match self {
             Self::Connection => "管理当前 daemon 的连接地址和认证。",
-            Self::Appearance => "设置壁纸、背景不透明度和 Windows 桌面透出效果。",
+            Self::Appearance => "设置界面、内容与代码字体，以及壁纸和窗口透明效果。",
             Self::Chat => "设置发送方式、聊天详细程度和提示词导航。",
             Self::Sharing => "为当前服务器保存分享服务地址。",
             Self::General => "启动恢复与本机偏好。",
@@ -50,11 +50,11 @@ pub(super) fn setting_row(label: &str, description: &str, control: impl IntoElem
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(div().text_size(px(14.)).child(label.to_string()))
+                .child(div().text_size(rems(1.)).child(label.to_string()))
                 .when(!description.is_empty(), |row| {
                     row.child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(rems(12. / 14.))
                             .text_color(rgb(MUTED))
                             .child(description.to_string()),
                     )
@@ -151,7 +151,7 @@ impl Desktop {
             .gap_2()
             .child(
                 div()
-                    .text_size(px(18.))
+                    .text_size(rems(18. / 14.))
                     .font_weight(FontWeight::MEDIUM)
                     .child(current.title()),
             )
@@ -212,7 +212,7 @@ impl Desktop {
             .size_full()
             .flex()
             .text_color(rgb(TEXT))
-            .text_size(px(14.))
+            .text_size(rems(1.))
             .child(nav)
             .child(
                 div()

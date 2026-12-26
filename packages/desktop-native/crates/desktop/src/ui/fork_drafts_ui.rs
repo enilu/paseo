@@ -744,7 +744,7 @@ impl Desktop {
                     } else {
                         "新会话"
                     })
-                    .text_size(px(20.)),
+                    .text_size(rems(20. / 14.)),
                 )
                 .when(d.project_conversation, |r| {
                     r.child(
@@ -783,7 +783,7 @@ impl Desktop {
                     .flex()
                     .flex_col()
                     .gap_4()
-                    .child(Label::new("新建工作区").text_size(px(20.)))
+                    .child(Label::new("新建工作区").text_size(rems(20. / 14.)))
                     .child(
                         Label::new("选择主机上的目录，在下方输入任务并发送后创建工作区。")
                             .text_sm()

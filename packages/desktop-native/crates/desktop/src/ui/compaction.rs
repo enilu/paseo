@@ -50,7 +50,7 @@ impl Marker {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .text_size(px(13.))
+                    .text_size(rems(13. / 14.))
                     .text_color(rgb(MUTED))
                     .child(line())
                     .child(icon)

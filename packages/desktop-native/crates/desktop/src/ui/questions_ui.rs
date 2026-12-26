@@ -213,7 +213,7 @@ impl Desktop {
             .flex()
             .flex_col()
             .gap_3()
-            .text_size(px(14.));
+            .text_size(rems(1.));
         let Some(form) = self.questions.iter().find(|f| f.id == id) else {
             let r = request.clone();
             return card

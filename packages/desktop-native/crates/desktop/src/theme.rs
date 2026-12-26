@@ -12,11 +12,33 @@ pub const SUBTLE: u32 = 0x717574;
 pub const ACCENT: u32 = 0x20744a;
 pub const GREEN: u32 = 0x7ccba0;
 
+pub fn font_families(
+    fonts: &paseo_native_client::typography::FontSettings,
+    cx: &App,
+) -> (String, String) {
+    static INSTALLED: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    let installed = INSTALLED.get_or_init(|| cx.text_system().all_font_names());
+    (
+        paseo_native_client::typography::resolve_family(&fonts.ui_font_family, installed, false),
+        paseo_native_client::typography::resolve_family(&fonts.mono_font_family, installed, true),
+    )
+}
+
+pub fn apply_fonts(fonts: &paseo_native_client::typography::FontSettings, cx: &mut App) {
+    let (ui, mono) = font_families(fonts, cx);
+    Theme::update(cx, |theme| {
+        theme.font_family = ui.into();
+        theme.mono_font_family = mono.into();
+        theme.font_size = px(fonts.ui_base_font_size);
+        theme.mono_font_size = px(fonts.code_font_size);
+    });
+}
+
 pub fn install(cx: &mut App) {
     Theme::update(cx, |theme| {
         theme.font_family = "Segoe UI".into();
-        theme.font_size = px(14.);
-        theme.mono_font_size = px(13.);
+        theme.font_size = px(paseo_native_client::typography::DEFAULT_UI_SIZE);
+        theme.mono_font_size = px(paseo_native_client::typography::DEFAULT_CODE_SIZE);
         theme.radius = px(6.);
         theme.radius_lg = px(12.);
         let c = &mut theme.colors;
