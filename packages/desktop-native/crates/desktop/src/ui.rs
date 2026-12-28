@@ -2166,7 +2166,13 @@ impl Desktop {
         let body = entry.body();
         let user = kind == "user_message";
         let assistant = kind == "assistant_message";
-        let tool = matches!(kind, "tool_call" | "reasoning");
+        let todo = kind == "todo";
+        let tool = matches!(kind, "tool_call" | "reasoning" | "todo");
+        let todo_items = if todo {
+            parse_todo_items(&entry.item)
+        } else {
+            Vec::new()
+        };
         let expanded = chat_preferences::details_open(
             kind,
             &self.settings.chat,
@@ -2205,6 +2211,8 @@ impl Desktop {
         if !user && !assistant {
             let title = if kind == "reasoning" {
                 "思考过程".into()
+            } else if todo {
+                format_todo_title(&todo_items)
             } else if tool {
                 format!(
                     "{} · {}",
@@ -2222,7 +2230,11 @@ impl Desktop {
                 kind.to_string()
             };
             let toggle = key.clone();
-            let copy = body.clone();
+            let copy = if todo {
+                format_todo_markdown(&todo_items)
+            } else {
+                body.clone()
+            };
             content = content.child(
                 div()
                     .flex()
@@ -2277,7 +2289,9 @@ impl Desktop {
                     }),
             );
         }
-        if !tool || expanded {
+        if todo && expanded {
+            content = content.child(render_todo_list(&todo_items, colors));
+        } else if !tool || expanded {
             let font_styles = self.font_styles.clone();
             let text_key = if user || assistant {
                 key.clone()
@@ -2984,5 +2998,152 @@ impl Desktop {
             )
             .child(content.relative())
             .into_any_element()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TodoItem {
+    text: String,
+    completed: bool,
+    in_progress: bool,
+}
+
+fn parse_todo_items(item: &Value) -> Vec<TodoItem> {
+    item.get("items")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|entry| {
+                    let label = entry
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())?;
+                    let status = entry.get("status").and_then(Value::as_str).unwrap_or("");
+                    let completed =
+                        entry.get("completed").and_then(Value::as_bool) == Some(true)
+                            || status == "completed";
+                    let in_progress = !completed && status == "in_progress";
+                    Some(TodoItem {
+                        text: label.to_string(),
+                        completed,
+                        in_progress,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn format_todo_title(items: &[TodoItem]) -> String {
+    let total = items.len();
+    if total == 0 {
+        return "任务清单 · 空".into();
+    }
+    let completed = items.iter().filter(|i| i.completed).count();
+    if let Some(active) = items.iter().find(|i| i.in_progress) {
+        format!("任务清单 ({completed}/{total}) · {}", active.text)
+    } else if completed == total {
+        format!("任务清单 · 已完成 {completed}/{total}")
+    } else {
+        format!("任务清单 ({completed}/{total})")
+    }
+}
+
+fn format_todo_markdown(items: &[TodoItem]) -> String {
+    if items.is_empty() {
+        return String::new();
+    }
+    items
+        .iter()
+        .map(|item| {
+            let mark = if item.completed {
+                "[x]"
+            } else if item.in_progress {
+                "[-]"
+            } else {
+                "[ ]"
+            };
+            format!("- {mark} {}", item.text)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn render_todo_list(items: &[TodoItem], colors: Palette) -> AnyElement {
+    if items.is_empty() {
+        return div()
+            .px_2()
+            .pb_1()
+            .text_color(rgb(colors.muted))
+            .child("暂无任务项")
+            .into_any_element();
+    }
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .px_2()
+        .pb_1()
+        .children(items.iter().map(|item| {
+            let (glyph, glyph_color, text_color) = if item.completed {
+                ("✓", colors.success, colors.muted)
+            } else if item.in_progress {
+                ("◉", colors.accent, colors.text)
+            } else {
+                ("○", colors.subtle, colors.text)
+            };
+            div()
+                .flex()
+                .items_start()
+                .gap_2()
+                .child(
+                    div()
+                        .w(px(14.))
+                        .flex_shrink_0()
+                        .text_color(rgb(glyph_color))
+                        .child(glyph),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(rgb(text_color))
+                        .child(item.text.clone()),
+                )
+        }))
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod todo_tests {
+    use super::{TodoItem, format_todo_markdown, format_todo_title, parse_todo_items};
+    use paseo_native_protocol::json;
+
+    #[test]
+    fn parses_and_formats_todo_items_compactly() {
+        let item = json!({
+            "type": "todo",
+            "items": [
+                { "text": "步骤一", "completed": true, "status": "completed" },
+                { "text": "步骤二", "completed": false, "status": "in_progress" },
+                { "text": "步骤三", "completed": false, "status": "pending" }
+            ]
+        });
+        let parsed = parse_todo_items(&item);
+        assert_eq!(
+            parsed,
+            vec![
+                TodoItem { text: "步骤一".into(), completed: true, in_progress: false },
+                TodoItem { text: "步骤二".into(), completed: false, in_progress: true },
+                TodoItem { text: "步骤三".into(), completed: false, in_progress: false },
+            ]
+        );
+        assert_eq!(format_todo_title(&parsed), "任务清单 (1/3) · 步骤二");
+        assert_eq!(
+            format_todo_markdown(&parsed),
+            "- [x] 步骤一\n- [-] 步骤二\n- [ ] 步骤三"
+        );
     }
 }

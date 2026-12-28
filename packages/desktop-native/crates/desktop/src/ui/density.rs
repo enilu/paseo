@@ -2,7 +2,7 @@ use paseo_native_protocol::{TimelineEntry, text};
 use std::{collections::HashSet, sync::Arc};
 
 fn tool(entry: &TimelineEntry) -> bool {
-    matches!(text(&entry.item, "type"), "tool_call" | "reasoning")
+    matches!(text(&entry.item, "type"), "tool_call" | "reasoning" | "todo")
 }
 fn same_run(a: &TimelineEntry, b: &TimelineEntry) -> bool {
     tool(b)

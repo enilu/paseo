@@ -28,10 +28,10 @@ pub(super) fn details_open(
     chat: &crate::config::ChatSettings,
     override_value: Option<bool>,
 ) -> bool {
-    override_value.unwrap_or(if kind == "reasoning" {
-        chat.auto_expand_reasoning
-    } else {
-        chat.display == ChatDisplay::Full
+    override_value.unwrap_or(match kind {
+        "reasoning" => chat.auto_expand_reasoning,
+        "todo" => false,
+        _ => chat.display == ChatDisplay::Full,
     })
 }
 #[derive(Default)]
@@ -79,7 +79,7 @@ pub(super) fn fold_turns(
                 .filter(|&i| {
                     matches!(
                         text(&entries[i].item, "type"),
-                        "assistant_message" | "reasoning" | "tool_call"
+                        "assistant_message" | "reasoning" | "tool_call" | "todo"
                     )
                 })
                 .collect();
