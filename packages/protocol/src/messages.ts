@@ -1360,6 +1360,13 @@ export const ProjectRemoveRequestSchema = z.object({
   requestId: z.string(),
 });
 
+export const ProjectUnlockRequestSchema = z.object({
+  type: z.literal("project.unlock.request"),
+  projectId: z.string(),
+  accessCode: z.string().min(1),
+  requestId: z.string(),
+});
+
 export const WorkspaceTitleSetRequestSchema = z.object({
   type: z.literal("workspace.title.set.request"),
   workspaceId: z.string(),
@@ -1442,6 +1449,13 @@ export const WorkspaceLabelDeleteInspectRequestSchema = z.object({
   type: z.literal("workspace.label.delete.inspect.request"),
   requestId: z.string(),
   name: z.string(),
+});
+
+export const WorkspaceUnlockRequestSchema = z.object({
+  type: z.literal("workspace.unlock.request"),
+  workspaceId: z.string(),
+  accessCode: z.string().min(1),
+  requestId: z.string(),
 });
 
 export const WorkspaceRecoveryInspectRequestSchema = z.object({
@@ -1667,6 +1681,12 @@ export const SendAgentMessageSchema = z.object({
   attachments: AgentAttachmentsSchema,
 });
 
+export const AgentShareCreateRequestSchema = z.object({
+  type: z.literal("agent.share.create.request"),
+  requestId: z.string(),
+  agentId: z.string(),
+});
+
 // ============================================================================
 // Agent RPCs (requestId-correlated)
 // ============================================================================
@@ -1827,6 +1847,7 @@ export const FetchRecentProviderSessionsRequestMessageSchema = z.object({
   since: z.string().optional(),
   limit: z.number().int().positive().max(200).optional(),
   query: z.string().optional(),
+  includeExternalCodexHistory: z.boolean().optional(),
 });
 
 export const FetchAgentRequestMessageSchema = z.object({
@@ -2868,6 +2889,26 @@ export const WorkspacePinSetResponseSchema = z.object({
   payload: WorkspacePinSetResponsePayloadSchema,
 });
 
+export const WorkspaceUnlockResponseSchema = z.object({
+  type: z.literal("workspace.unlock.response"),
+  payload: z.object({
+    requestId: z.string(),
+    workspaceId: z.string(),
+    accepted: z.boolean(),
+    error: z.string().nullable(),
+  }),
+});
+
+export const ProjectUnlockResponseSchema = z.object({
+  type: z.literal("project.unlock.response"),
+  payload: z.object({
+    requestId: z.string(),
+    projectId: z.string(),
+    accepted: z.boolean(),
+    error: z.string().nullable(),
+  }),
+});
+
 export const WorkspaceBaseBranchSetResponseSchema = z.object({
   type: z.literal("workspace.base_branch.set.response"),
   payload: z.object({
@@ -3524,6 +3565,8 @@ const MIN_REPOSITORY_PATH_LENGTH = 3;
 export const ProjectAddRequestSchema = z.object({
   type: z.literal("project.add.request"),
   cwd: z.string(),
+  // COMPAT(projectAccessCode): added in v0.7.x, old daemons ignore this field.
+  accessCode: z.string().min(1).optional(),
   requestId: z.string(),
 });
 
@@ -3531,6 +3574,8 @@ export const ProjectCreateDirectoryRequestSchema = z.object({
   type: z.literal("project.create_directory.request"),
   parentPath: z.string(),
   name: z.string(),
+  // COMPAT(projectAccessCode): added in v0.7.x, old daemons ignore this field.
+  accessCode: z.string().min(1).optional(),
   requestId: z.string(),
 });
 
@@ -3558,6 +3603,8 @@ export const ProjectGithubCloneRequestSchema = z.object({
   repo: z.string().trim().min(MIN_REPOSITORY_PATH_LENGTH),
   cloneProtocol: ProjectGithubCloneProtocolSchema.optional(),
   targetDirectory: z.string().trim().min(1),
+  // COMPAT(projectAccessCode): added in v0.7.x, old daemons ignore this field.
+  accessCode: z.string().min(1).optional(),
   requestId: z.string(),
 });
 
@@ -3583,6 +3630,8 @@ export const WorkspaceCreateRequestSchema = z.object({
   idempotencyKey: z.string().min(1).max(512).optional(),
   // Optional user-set title applied to the created workspace.
   title: z.string().optional(),
+  // COMPAT(workspaceAccessCode): added in v0.4.x, old daemons ignore this field.
+  accessCode: z.string().min(1).optional(),
   metadata: EntityMetadataSchema.optional(),
   // Optional prompt context for workspace-level name/branch generation.
   firstAgentContext: FirstAgentContextSchema.optional(),
@@ -4363,6 +4412,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ProjectRenameRequestSchema,
   ProjectIconSetRequestSchema,
   ProjectRemoveRequestSchema,
+  ProjectUnlockRequestSchema,
   WorkspaceTitleSetRequestSchema,
   AgentMetadataUpdateRequestSchema,
   WorkspaceMetadataUpdateRequestSchema,
@@ -4373,6 +4423,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceLabelUpdateRequestSchema,
   WorkspaceLabelDeleteRequestSchema,
   WorkspaceLabelDeleteInspectRequestSchema,
+  WorkspaceUnlockRequestSchema,
   WorkspaceRecoveryInspectRequestSchema,
   WorkspaceRecoveryRestoreRequestSchema,
   WorkspaceArchiveListRequestSchema,
@@ -4380,6 +4431,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceArchiveInspectRequestSchema,
   SetVoiceModeMessageSchema,
   SendAgentMessageRequestSchema,
+  AgentShareCreateRequestSchema,
   AgentProviderSwitchRequestSchema,
   WaitForFinishRequestSchema,
   DaemonGetStatusRequestSchema,
@@ -4948,6 +5000,13 @@ export const ServerInfoStatusPayloadSchema = z
         checkoutRefresh: z.boolean().optional(),
         // COMPAT(workspaceMultiplicity): added in v0.1.97, drop the gate when floor >= v0.1.97
         workspaceMultiplicity: z.boolean().optional(),
+        // COMPAT(agentCollaborativeSharing): added in v0.10.0, remove gate after 2027-04-10.
+        agentCollaborativeSharing: z.boolean().optional(),
+        // COMPAT(workspaceAccessCode): added in v0.4.x, remove gate after 2027-02-28.
+        workspaceAccessCode: z.boolean().optional(),
+        // COMPAT(projectAccessCode): added in v0.7.x, remove gate after 2027-08-31.
+        projectAccessCode: z.boolean().optional(),
+        agentShareQuestions: z.boolean().optional(),
         // COMPAT(projectRemove): added in v0.1.97, drop the gate when floor >= v0.1.97.
         projectRemove: z.boolean().optional(),
         // COMPAT(projectAdd): added in v0.1.97, drop the gate when floor >= v0.1.97.
@@ -5443,6 +5502,8 @@ export const WorkspaceDescriptorPayloadSchema = z
     // Retained for wire parsing of older daemon descriptors.
     internal: z.boolean().optional(),
     background: z.boolean().optional(),
+    // COMPAT(workspaceAccessCode): added in v0.7, remove after 2027-02-28.
+    locked: z.boolean().optional(),
     archivingAt: z.string().nullable().optional().default(null),
     status: WorkspaceStateBucketSchema,
     /** The sum of `waitingOn` over the workspace's non-background agents. Absent from older daemons. */
@@ -5635,6 +5696,8 @@ export const WorkspaceProjectDescriptorPayloadSchema = z.object({
   projectIconRevision: z.string().optional(),
   projectRootPath: z.string(),
   projectKind: z.enum(["git", "non_git", "directory"]),
+  // COMPAT(projectAccessCode): added in v0.7.x, remove gate after 2027-08-31.
+  locked: z.boolean().optional(),
   // COMPAT(directorySync): sequence of this latest directory projection.
   syncSeq: z.number().int().positive().optional(),
 });
@@ -6576,6 +6639,25 @@ export const AgentProviderSwitchResponseMessageSchema = z.object({
     // Present when the switch was queued: it has not happened yet.
     deliveryStatus: z.literal("queued").optional(),
     messageId: z.string().optional(),
+  }),
+});
+
+export const AgentShareCreateResponseSchema = z.object({
+  type: z.literal("agent.share.create.response"),
+  payload: z.object({
+    requestId: z.string(),
+    agentId: z.string(),
+    accessToken: z.string().nullable(),
+    expiresAt: z.string().datetime().nullable(),
+    relay: z
+      .object({
+        serverId: z.string(),
+        endpoint: z.string(),
+        useTls: z.boolean(),
+        daemonPublicKeyB64: z.string(),
+      })
+      .nullable(),
+    error: z.string().nullable(),
   }),
 });
 
@@ -9116,6 +9198,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceClearAttentionResponseSchema,
   WorkspaceMarkUnreadResponseSchema,
   SendAgentMessageResponseMessageSchema,
+  AgentShareCreateResponseSchema,
   AgentProviderSwitchResponseMessageSchema,
   SetVoiceModeResponseMessageSchema,
   DaemonGetStatusResponseSchema,
@@ -9144,10 +9227,12 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ProjectRenameResponseSchema,
   ProjectIconSetResponseSchema,
   ProjectRemoveResponseSchema,
+  ProjectUnlockResponseSchema,
   WorkspaceTitleSetResponseSchema,
   AgentMetadataUpdateResponseSchema,
   WorkspaceMetadataUpdateResponseSchema,
   WorkspacePinSetResponseSchema,
+  WorkspaceUnlockResponseSchema,
   WorkspaceBaseBranchSetResponseSchema,
   WorkspaceRecoveryInspectResponseSchema,
   WorkspaceRecoveryRestoreResponseSchema,
@@ -9364,6 +9449,7 @@ export type SendAgentMessageResponseMessage = z.infer<typeof SendAgentMessageRes
 export type AgentProviderSwitchResponseMessage = z.infer<
   typeof AgentProviderSwitchResponseMessageSchema
 >;
+export type AgentShareCreateResponse = z.infer<typeof AgentShareCreateResponseSchema>;
 export type SetVoiceModeResponseMessage = z.infer<typeof SetVoiceModeResponseMessageSchema>;
 export type SetAgentModeResponseMessage = z.infer<typeof SetAgentModeResponseMessageSchema>;
 export type SetAgentModelResponseMessage = z.infer<typeof SetAgentModelResponseMessageSchema>;
@@ -9376,12 +9462,14 @@ export type UpdateAgentResponseMessage = z.infer<typeof UpdateAgentResponseMessa
 export type ProjectRenameResponse = z.infer<typeof ProjectRenameResponseSchema>;
 export type ProjectIconSetResponse = z.infer<typeof ProjectIconSetResponseSchema>;
 export type ProjectRemoveResponse = z.infer<typeof ProjectRemoveResponseSchema>;
+export type ProjectUnlockResponse = z.infer<typeof ProjectUnlockResponseSchema>;
 export type WorkspaceTitleSetResponse = z.infer<typeof WorkspaceTitleSetResponseSchema>;
 export type WorkspaceTitleSetResponsePayload = z.infer<
   typeof WorkspaceTitleSetResponsePayloadSchema
 >;
 export type WorkspacePinSetResponse = z.infer<typeof WorkspacePinSetResponseSchema>;
 export type WorkspacePinSetResponsePayload = z.infer<typeof WorkspacePinSetResponsePayloadSchema>;
+export type WorkspaceUnlockResponse = z.infer<typeof WorkspaceUnlockResponseSchema>;
 export type WorkspaceRecoveryState = z.infer<typeof WorkspaceRecoveryStateSchema>;
 export type WorkspaceRecoveryInspectResponse = z.infer<
   typeof WorkspaceRecoveryInspectResponseSchema
@@ -9513,6 +9601,7 @@ export type ProjectSuggestionsResponse = z.infer<typeof ProjectSuggestionsRespon
 export type FetchAgentRequestMessage = z.infer<typeof FetchAgentRequestMessageSchema>;
 export type AgentForkContextRequestMessage = z.infer<typeof AgentForkContextRequestMessageSchema>;
 export type SendAgentMessageRequest = z.infer<typeof SendAgentMessageRequestSchema>;
+export type AgentShareCreateRequest = z.infer<typeof AgentShareCreateRequestSchema>;
 export type AgentProviderSwitchRequest = z.infer<typeof AgentProviderSwitchRequestSchema>;
 export type WaitForFinishRequest = z.infer<typeof WaitForFinishRequestSchema>;
 export type DictationStreamStartMessage = z.infer<typeof DictationStreamStartMessageSchema>;
@@ -9580,6 +9669,7 @@ export type ProjectIconSource = z.infer<typeof ProjectIconSourceSchema>;
 export type ProjectRenameRequest = z.infer<typeof ProjectRenameRequestSchema>;
 export type ProjectIconSetRequest = z.infer<typeof ProjectIconSetRequestSchema>;
 export type ProjectRemoveRequest = z.infer<typeof ProjectRemoveRequestSchema>;
+export type ProjectUnlockRequest = z.infer<typeof ProjectUnlockRequestSchema>;
 export type WorkspaceTitleSetRequest = z.infer<typeof WorkspaceTitleSetRequestSchema>;
 export type WorkspacePinSetRequest = z.infer<typeof WorkspacePinSetRequestSchema>;
 export type AgentMetadataUpdateRequest = z.infer<typeof AgentMetadataUpdateRequestSchema>;
@@ -9834,6 +9924,7 @@ export const WSHelloMessageSchema = z.object({
     .discriminatedUnion("kind", [
       z.object({ kind: z.literal("password"), password: z.string() }),
       z.object({ kind: z.literal("localCredential"), token: z.string() }),
+      z.object({ kind: z.literal("agentShare"), token: z.string() }),
       z.object({
         kind: z.literal("plugin"),
         pluginId: z.string().min(1).max(128).optional(),

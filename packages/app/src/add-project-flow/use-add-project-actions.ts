@@ -6,6 +6,7 @@ import { getOpenProjectFailureReason, registerProjectDescriptor } from "@/hooks/
 import { useCloneGithubProject, useOpenProject } from "@/hooks/use-open-project";
 import { getHostRuntimeStore, useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useAddProjectFlowStore } from "@/stores/add-project-flow-store";
+import { useProjectAccessStore } from "@/stores/project-access-store";
 import { usePanelStore } from "@/stores/panel-store";
 import { useSessionStore } from "@/stores/session-store";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
@@ -40,10 +41,12 @@ type SubmissionOutcome =
  */
 export function useAddProjectActions(input: {
   hostId: string | null;
+  protectProject?: boolean;
+  accessCode?: string;
   setState: Dispatch<SetStateAction<AddProjectFlowState>>;
   onClose: () => void;
 }): AddProjectActions {
-  const { hostId, setState, onClose } = input;
+  const { hostId, setState, onClose, protectProject = false, accessCode } = input;
   const client = useHostRuntimeClient(hostId ?? "");
   const openProject = useOpenProject(hostId);
   const cloneGithubProject = useCloneGithubProject(hostId);
@@ -64,6 +67,10 @@ export function useAddProjectActions(input: {
   const run = useCallback(
     async (serverId: string, work: () => Promise<SubmissionOutcome>, fallbackError: string) => {
       if (submissionRef.current) return;
+      if (protectProject && !accessCode) {
+        setState((state) => rejectSubmission(state, "请输入项目访问码"));
+        return;
+      }
       const submission = Symbol("add-project-submission");
       submissionRef.current = submission;
       const isCurrent = () => submissionRef.current === submission;
@@ -81,6 +88,7 @@ export function useAddProjectActions(input: {
         setState((state) => failAddProjectSubmission(state, outcome.error));
         return;
       }
+      if (accessCode) useProjectAccessStore.getState().unlock(serverId, outcome.project.projectId);
       onClose();
       usePanelStore.getState().showMobileAgent();
       router.navigate(
@@ -92,7 +100,7 @@ export function useAddProjectActions(input: {
         }),
       );
     },
-    [onClose, setState],
+    [onClose, setState, protectProject, accessCode],
   );
 
   const openFolder = useCallback(
@@ -101,7 +109,7 @@ export function useAddProjectActions(input: {
       void run(
         hostId,
         async () => {
-          const result = await openProject(path);
+          const result = await openProject(path, accessCode);
           if (result.ok) return { ok: true, project: result.project };
           if (getOpenProjectFailureReason(result) === "directory_not_found") {
             return { ok: false, error: "Folder not found" };
@@ -111,7 +119,7 @@ export function useAddProjectActions(input: {
         "Unable to add project",
       );
     },
-    [hostId, openProject, run],
+    [hostId, openProject, run, accessCode],
   );
 
   // The desktop folder dialog is modal to the window, so nothing else can start while it is open.
@@ -137,6 +145,7 @@ export function useAddProjectActions(input: {
             repository.cloneUrl,
             location,
             repository.cloneProtocol,
+            accessCode,
           );
           if (!result.ok) return { ok: false, error: result.error ?? "Unable to clone project" };
           rememberLocation(hostId, location);
@@ -145,7 +154,7 @@ export function useAddProjectActions(input: {
         "Unable to clone project",
       );
     },
-    [cloneGithubProject, hostId, rememberLocation, run],
+    [cloneGithubProject, hostId, rememberLocation, run, accessCode],
   );
 
   const createFolder = useCallback(
@@ -158,6 +167,7 @@ export function useAddProjectActions(input: {
           const payload = await client.createProjectDirectory({
             parentPath: location,
             name: name.trim(),
+            ...(accessCode ? { accessCode } : {}),
           });
           if (payload.error || !payload.project) {
             return { ok: false, error: payload.error ?? "Unable to create folder" };
@@ -175,7 +185,7 @@ export function useAddProjectActions(input: {
         "Unable to create folder",
       );
     },
-    [client, hostId, rememberLocation, run, setHasHydratedWorkspaces],
+    [client, hostId, rememberLocation, run, setHasHydratedWorkspaces, accessCode],
   );
 
   return { openFolder, browse, clone, createFolder };

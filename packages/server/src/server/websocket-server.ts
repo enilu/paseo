@@ -238,6 +238,7 @@ import {
   type AccessTransport,
   type ProvenDeviceIdentity,
 } from "./access/index.js";
+import { AgentShareAccessStore } from "./agent-share-access.js";
 import {
   WebSocketRuntimeMetricsWindow,
   type WebSocketRuntimeCounters,
@@ -320,6 +321,7 @@ export interface SessionAdmission {
   provenDevice?: ProvenDeviceIdentity;
   expiresAt?: number;
   sessionMetadata?: Record<string, JsonValue>;
+  agentShareScope?: { agentId: string; expiresAt: string };
 }
 
 interface PendingChallengeState {
@@ -580,6 +582,7 @@ function createNoopProjectRegistry(): ProjectRegistry {
       projectKey: input.projectKey ?? null,
       customName: null,
       customIconRevision: null,
+      accessCodeHash: null,
       createdAt: input.timestamp,
       updatedAt: input.timestamp,
       archivedAt: null,
@@ -831,6 +834,7 @@ interface SocketSessionOptions {
   onLifecycleIntent?: (intent: SessionLifecycleIntent) => void;
   hubExecutionAgents?: HubExecutionAgents;
   hubRelationships?: HubRelationshipManagement;
+  agentShareScope?: { agentId: string; expiresAt: string };
   listConnectedClients?: SessionOptions["listConnectedClients"];
   observeConnectedClients?: SessionOptions["observeConnectedClients"];
   getSessionIdForTunnel?: () => string | undefined;
@@ -1022,6 +1026,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly daemonRuntimeConfig: DaemonRuntimeConfig | undefined;
   private readonly agentManager: AgentManager;
   private readonly agentStorage: AgentStorage;
+  private readonly agentShareAccessStore: AgentShareAccessStore;
   public readonly messageReceipts: MessageReceipts;
   readonly agentMessages: AgentMessageDelivery;
   /** Synced agent queues. Callers evict an agent's partition when it is archived or deleted. */
@@ -1208,6 +1213,7 @@ export class VoiceAssistantWebSocketServer {
     this.orchestrationSkills = orchestrationSkills;
     this.agentManager = agentManager;
     this.agentStorage = agentStorage;
+    this.agentShareAccessStore = new AgentShareAccessStore(paseoHome);
     this.agentMessages = createAgentMessageDelivery({
       store: resolveAgentMessageQueueStore(agentMessageQueueStore),
       paseoHome,
@@ -2439,6 +2445,7 @@ export class VoiceAssistantWebSocketServer {
       },
       hubExecutionAgents: admission.hubExecutionAgents,
       hubRelationships: this.hubRelationships ?? undefined,
+      agentShareScope: admission.agentShareScope,
     });
 
     const base: SessionConnectionBase = {
@@ -2516,6 +2523,7 @@ export class VoiceAssistantWebSocketServer {
       appVersion: options.appVersion,
       clientCapabilities: options.clientCapabilities,
       permissions: options.permissions,
+      agentShareScope: options.agentShareScope,
       onMessage: options.onMessage,
       onMessageToSource: options.onMessageToSource,
       onBinaryMessage: options.onBinaryMessage,
@@ -2545,6 +2553,7 @@ export class VoiceAssistantWebSocketServer {
       worktreesRoot: this.worktreesRoot,
       agentManager: this.agentManager,
       agentStorage: this.agentStorage,
+      agentShareAccessStore: this.agentShareAccessStore,
       messageReceipts: this.messageReceipts,
       agentMessages: this.agentMessages,
       agentQueue: this.agentQueue,
@@ -3134,6 +3143,9 @@ export class VoiceAssistantWebSocketServer {
     pending: PendingConnection,
     proof?: AccessDeviceProof,
   ): HelloAnswer | Promise<HelloAnswer> {
+    if (message.auth?.kind === "agentShare") {
+      return this.resolveAgentShareHello(message.auth.token);
+    }
     const sourceKey =
       pending.identity.transport === "relay"
         ? "relay"
@@ -3163,6 +3175,26 @@ export class VoiceAssistantWebSocketServer {
       proof,
       beforeInvitationRedeem: (invitation) => this.checkInvitationRedeemAllowed(invitation),
     });
+  }
+
+  private async resolveAgentShareHello(token: string): Promise<HelloAnswer> {
+    const scope = await this.agentShareAccessStore.resolve(token);
+    if (!scope) {
+      return {
+        kind: "rejected",
+        reason: "invalid_credentials",
+        message: "Shared session link is invalid or expired.",
+      };
+    }
+    return {
+      kind: "admitted",
+      admission: {
+        principalId: `agent_share:${scope.agentId}`,
+        permissions: ["workspace.read", "workspace.write"],
+        agentShareScope: scope,
+        expiresAt: Date.parse(scope.expiresAt),
+      },
+    };
   }
 
   /** Sends the refusal or the challenge, unless the connection ended while the answer was found. */
@@ -3806,6 +3838,13 @@ export class VoiceAssistantWebSocketServer {
         checkoutRefresh: true,
         // COMPAT(workspaceMultiplicity): added in v0.1.97, drop the gate when floor >= v0.1.97
         workspaceMultiplicity: true,
+        // COMPAT(agentCollaborativeSharing): added in v0.10.0, remove gate after 2027-04-10.
+        agentCollaborativeSharing: true,
+        // COMPAT(workspaceAccessCode): added in v0.4.x, remove gate after 2027-02-28.
+        workspaceAccessCode: true,
+        // COMPAT(projectAccessCode): added in v0.7.x, remove gate after 2027-08-31.
+        projectAccessCode: true,
+        agentShareQuestions: true,
         // COMPAT(projectRemove): added in v0.1.97, drop the gate when floor >= v0.1.97.
         projectRemove: true,
         // COMPAT(projectAdd): added in v0.1.97, drop the gate when floor >= v0.1.97.

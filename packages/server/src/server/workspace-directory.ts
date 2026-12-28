@@ -1697,6 +1697,7 @@ export function projectWorkspaceDescriptorRecord(input: {
     }),
     title: workspace.title,
     pinnedAt: workspace.pinnedAt,
+    locked: Boolean(workspace.accessCodeHash),
     metadata: workspace.metadata,
     background: workspace.background,
     parentWorkspaceId: workspace.parentWorkspaceId,

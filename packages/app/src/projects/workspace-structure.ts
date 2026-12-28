@@ -9,6 +9,7 @@ export interface WorkspaceStructureHostPlacement {
   worktreeSupport: "supported" | "unsupported" | "unknown";
   customIconRevision?: string | null;
   iconRevision?: string;
+  locked?: boolean;
 }
 
 export interface WorkspaceStructureProject {
@@ -39,6 +40,8 @@ interface WorkspaceSortItem {
   workspaceName: string;
   workspaceKey: string;
   sortTime: number;
+  activityAt?: Date | null;
+  createdAt: Date | null;
 }
 
 interface ProjectDraft {
@@ -101,6 +104,8 @@ export function buildWorkspaceStructure(input: {
         sortTime: workspaceSortTime(workspace, input.workspaceSort),
         workspaceName: workspace.name,
         workspaceKey: `${session.serverId}:${workspace.id}`,
+        activityAt: workspace.activityAt,
+        createdAt: workspace.createdAt,
       };
       if (workspace.projectId === null) {
         unownedWorkspaces.push(item);
@@ -190,6 +195,7 @@ function addProjectToView(input: {
     worktreeSupport: project.projectKind === "git" ? "supported" : "unsupported",
     customIconRevision: project.projectCustomIconRevision,
     iconRevision: project.projectIconRevision,
+    locked: project.locked,
   };
   const draft = byProject.get(viewKey);
   if (!draft) {
@@ -225,10 +231,36 @@ function getOrCreate<K, V>(map: Map<K, V>, key: K, create: () => V): V {
 }
 
 function compareWorkspaceStructureItems(left: WorkspaceSortItem, right: WorkspaceSortItem): number {
+  const activityAtOrder = compareDatesDesc(left.activityAt, right.activityAt);
+  if (activityAtOrder !== 0) return activityAtOrder;
+
+  const createdAtOrder = compareDatesDesc(left.createdAt, right.createdAt);
+  if (createdAtOrder !== 0) return createdAtOrder;
   return (
     compareNames(left.workspaceName, right.workspaceName) ||
     compareText(left.workspaceKey, right.workspaceKey)
   );
+}
+
+function compareDatesDesc(left: Date | null | undefined, right: Date | null | undefined): number {
+  const leftTime = getSortableDateTime(left);
+  const rightTime = getSortableDateTime(right);
+  if (typeof leftTime === "number" && typeof rightTime === "number") {
+    const dateOrder = rightTime - leftTime;
+    if (dateOrder !== 0) return dateOrder;
+  } else if (typeof leftTime === "number") {
+    return -1;
+  } else if (typeof rightTime === "number") {
+    return 1;
+  }
+
+  return 0;
+}
+
+function getSortableDateTime(date: Date | null | undefined): number | null {
+  if (!date) return null;
+  const time = date.getTime();
+  return Number.isNaN(time) ? null : time;
 }
 
 export function workspaceSortTime(

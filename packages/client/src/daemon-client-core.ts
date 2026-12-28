@@ -183,6 +183,7 @@ import type {
   DaemonAuthPasswordSetResponse,
   DiagnosticsResponse,
   AgentRewindResponseMessage,
+  AgentShareCreateResponse,
   AgentProviderSwitchRequest,
   AgentProviderSwitchResponseMessage,
   ListTerminalsResponse,
@@ -1017,6 +1018,7 @@ export interface CreateAgentRequestOptions extends AgentConfigOverrides {
 export interface CreateWorkspaceRequestOptions {
   source: WorkspaceCreateRequest["source"];
   title?: string;
+  accessCode?: string;
   /** Plugin-owned data stored on the workspace. Needs a host with `entityMetadata`. */
   metadata?: WorkspaceCreateRequest["metadata"];
   /** Workspace discovery visibility; contents retain normal durability. */
@@ -3859,6 +3861,9 @@ export class DaemonClientCore {
       ...(options?.since ? { since: options.since } : {}),
       ...(options?.limit ? { limit: options.limit } : {}),
       ...(options?.query !== undefined ? { query: options.query } : {}),
+      ...(options?.includeExternalCodexHistory !== undefined
+        ? { includeExternalCodexHistory: options.includeExternalCodexHistory }
+        : {}),
     });
     return this.sendRequest({
       requestId: resolvedRequestId,
@@ -4135,8 +4140,32 @@ export class DaemonClientCore {
     return { ...payload, project, error: null };
   }
 
+  async addProtectedProject(
+    cwd: string,
+    accessCode: string | undefined,
+    requestId?: string,
+  ): Promise<ProjectAddPayload> {
+    return this.sendCorrelatedSessionRequest({
+      requestId,
+      message: {
+        type: "project.add.request",
+        cwd,
+        ...(accessCode ? { accessCode } : {}),
+      },
+      responseType: "project.add.response",
+    });
+  }
+
+  async unlockProject(projectId: string, accessCode: string, requestId?: string): Promise<void> {
+    const payload = await this.sendNamespacedCorrelatedSessionRequest<"project.unlock.response">({
+      requestId,
+      message: { type: "project.unlock.request", projectId, accessCode },
+    });
+    if (!payload.accepted) throw new Error(payload.error ?? "Project unlock rejected");
+  }
+
   async createProjectDirectory(
-    input: { parentPath: string; name: string },
+    input: { parentPath: string; name: string; accessCode?: string },
     requestId?: string,
   ): Promise<ProjectCreateDirectoryPayload> {
     return this.sendNamespacedCorrelatedSessionRequest<"project.create_directory.response">({
@@ -4145,6 +4174,7 @@ export class DaemonClientCore {
         type: "project.create_directory.request",
         parentPath: input.parentPath,
         name: input.name,
+        ...(input.accessCode ? { accessCode: input.accessCode } : {}),
       },
     });
   }
@@ -4166,7 +4196,12 @@ export class DaemonClientCore {
   }
 
   async cloneGithubProject(
-    input: { repo: string; targetDirectory: string; cloneProtocol?: ProjectGithubCloneProtocol },
+    input: {
+      repo: string;
+      targetDirectory: string;
+      cloneProtocol?: ProjectGithubCloneProtocol;
+      accessCode?: string;
+    },
     requestId?: string,
   ): Promise<ProjectGithubClonePayload> {
     const message = {
@@ -4174,6 +4209,7 @@ export class DaemonClientCore {
       repo: input.repo,
       targetDirectory: input.targetDirectory,
       ...(input.cloneProtocol ? { cloneProtocol: input.cloneProtocol } : {}),
+      ...(input.accessCode ? { accessCode: input.accessCode } : {}),
     } as const;
     return this.sendNamespacedCorrelatedSessionRequest<"project.github.clone.response">({
       requestId,
@@ -4867,6 +4903,20 @@ export class DaemonClientCore {
       throw new Error(payload.error ?? "setWorkspacePinned rejected");
     }
     return { pinnedAt: payload.pinnedAt };
+  }
+
+  async unlockWorkspace(
+    workspaceId: string,
+    accessCode: string,
+    requestId?: string,
+  ): Promise<void> {
+    const payload = await this.sendNamespacedCorrelatedSessionRequest<"workspace.unlock.response">({
+      requestId,
+      message: { type: "workspace.unlock.request", workspaceId, accessCode },
+    });
+    if (!payload.accepted) {
+      throw new Error(payload.error ?? "Workspace unlock rejected");
+    }
   }
 
   async setWorkspaceBaseBranch(options: {
@@ -7129,6 +7179,7 @@ export class DaemonClientCore {
           ? { idempotencyKey: input.idempotencyKey }
           : {}),
         ...(input.title !== undefined ? { title: input.title } : {}),
+        ...(input.accessCode !== undefined ? { accessCode: input.accessCode } : {}),
         ...(input.background !== undefined ? { background: input.background } : {}),
         ...(input.callerAgentId ? { callerAgentId: input.callerAgentId } : {}),
         ...(input.firstAgentContext !== undefined
@@ -8324,6 +8375,25 @@ export class DaemonClientCore {
       responseType: "daemon.get_pairing_offer.response",
       timeout: options?.timeout,
     });
+  }
+
+  async createAgentShareAccess(
+    agentId: string,
+    requestId?: string,
+  ): Promise<AgentShareCreateResponse["payload"]> {
+    // COMPAT(agentCollaborativeSharing): added in v0.10.0, remove gate after 2027-04-10.
+    if (this.lastServerInfoMessage?.features?.agentCollaborativeSharing !== true) {
+      throw new Error("Update the host to create collaborative shares.");
+    }
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.share.create.response">({
+        requestId,
+        message: { type: "agent.share.create.request", agentId },
+      });
+    if (payload.error || !payload.accessToken || !payload.expiresAt || !payload.relay) {
+      throw new Error(payload.error ?? "Unable to create collaborative share access");
+    }
+    return payload;
   }
 
   async collectDiagnostics(requestId?: string): Promise<DiagnosticsPayload> {

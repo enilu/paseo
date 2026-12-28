@@ -115,6 +115,8 @@ type TestCommandsSource =
   | ((context: { resumePurpose?: string }) => Promise<AgentSlashCommand[]>);
 
 interface FakeAgentSessionOptions {
+  permissionRequest?: TestAgentClientOptions["permissionRequest"];
+  onPermissionResponse?: TestAgentClientOptions["onPermissionResponse"];
   providerName: string;
   config: AgentSessionConfig;
   capabilities?: AgentCapabilityFlags;
@@ -145,6 +147,8 @@ export interface TestAgentClientOptions {
   onSession?: (session: { id: string; emit: (event: AgentStreamEvent) => void }) => void;
   beforeCreateSession?: (config: AgentSessionConfig) => Promise<void>;
   beforeResumeSession?: (handle: AgentPersistenceHandle) => Promise<void>;
+  permissionRequest?: Pick<AgentPermissionRequest, "kind" | "input" | "name">;
+  onPermissionResponse?: (response: AgentPermissionResponse) => void;
   closeSession?: () => Promise<void>;
   onStartTurn?: (prompt: AgentPromptInput, config: AgentSessionConfig) => void;
   beforeTurnComplete?: (prompt: AgentPromptInput) => Promise<void>;
@@ -446,6 +450,8 @@ class FakeAgentSession implements AgentSession {
   private readonly onListCommands: ((context: { resumePurpose?: string }) => void) | undefined;
   private readonly resumePurpose: string | undefined;
   private readonly historyEvents: readonly AgentStreamEvent[] | undefined;
+  private readonly permissionRequest: TestAgentClientOptions["permissionRequest"];
+  private readonly onPermissionResponse: TestAgentClientOptions["onPermissionResponse"];
 
   constructor(options: FakeAgentSessionOptions) {
     this.capabilities = options.capabilities ?? {
@@ -472,6 +478,8 @@ class FakeAgentSession implements AgentSession {
     this.beforePermissionResolve = options.beforePermissionResolve;
     this.onPermissionResolvedDelivered = options.onPermissionResolvedDelivered;
     this.historyEvents = options.historyEvents;
+    this.permissionRequest = options.permissionRequest;
+    this.onPermissionResponse = options.onPermissionResponse;
     this.historyPath = path.join(
       tmpdir(),
       "paseo-fake-provider-history",
@@ -725,11 +733,11 @@ class FakeAgentSession implements AgentSession {
     const request: AgentPermissionRequest = {
       id: randomUUID(),
       provider: this.providerName,
-      name: tool.name,
-      kind: "tool",
+      name: this.permissionRequest?.name ?? tool.name,
+      kind: this.permissionRequest?.kind ?? "tool",
       title: "Permission required",
       description: "Test permission request",
-      input: tool.input ?? {},
+      input: this.permissionRequest?.input ?? tool.input ?? {},
     };
     this.pendingPermissions = [request];
     this.permissionGate = createDeferred<AgentPermissionResponse>();
@@ -1057,6 +1065,7 @@ class FakeAgentSession implements AgentSession {
     if (!this.permissionGate) {
       return;
     }
+    this.onPermissionResponse?.(response);
     this.permissionGate.resolve(response);
     this.permissionGate = null;
     await this.beforePermissionResolve?.(requestId, response);
@@ -1439,6 +1448,8 @@ class FakeAgentClient implements AgentClient {
       onInterrupt: this.options.onInterrupt,
       beforeSetMode: this.options.beforeSetMode,
       historyEvents: this.options.historyEvents,
+      permissionRequest: this.options.permissionRequest,
+      onPermissionResponse: this.options.onPermissionResponse,
     });
     this.options.onSession?.(session);
     return session;

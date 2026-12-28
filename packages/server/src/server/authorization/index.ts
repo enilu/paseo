@@ -173,11 +173,20 @@ export function intersectDaemonCallers(left: DaemonCaller, right: DaemonCaller):
   };
 }
 
+export interface AgentShareScope {
+  agentId: string;
+  expiresAt: string;
+}
+
 export class SessionAuthorization {
   private permissions: ReadonlySet<DaemonPermission>;
   private normalizedScope: NormalizedSessionScope | undefined;
 
-  constructor(permissions: readonly DaemonPermission[], scope?: SessionScope) {
+  constructor(
+    permissions: readonly DaemonPermission[],
+    scope?: SessionScope,
+    private readonly agentShareScope: AgentShareScope | null = null,
+  ) {
     this.permissions = new Set(permissions);
     this.replaceScope(scope);
   }
@@ -189,12 +198,28 @@ export class SessionAuthorization {
   checkInbound(
     message: InboundOperationMessage,
   ): { allowed: true } | { allowed: false; requirement: PermissionRequirement } {
+    if (this.agentShareScope) {
+      const allowed =
+        !isExpired(this.agentShareScope) && allowsAgentShareInbound(this.agentShareScope, message);
+      return allowed ? { allowed: true } : { allowed: false, requirement: "workspace.read" };
+    }
     const requirement = requiredPermissionForInbound(message);
     return this.allows(requirement) ? { allowed: true } : { allowed: false, requirement };
   }
 
   allowsOutbound(message: SessionOutboundMessage): boolean {
+    if (this.agentShareScope) {
+      return (
+        message.type === "rpc_error" ||
+        (!isExpired(this.agentShareScope) &&
+          allowsAgentShareOutbound(this.agentShareScope, message))
+      );
+    }
     return this.allows(requiredPermissionForOutbound(message));
+  }
+
+  isAgentShareSession(): boolean {
+    return this.agentShareScope !== null;
   }
 
   replacePermissions(permissions: readonly DaemonPermission[]): void {
@@ -258,6 +283,38 @@ export class SessionAuthorization {
 }
 
 const LEGACY_HUB_EXECUTION_SCOPE = "hub.execution.*";
+
+function isExpired(scope: AgentShareScope): boolean {
+  return Date.now() >= Date.parse(scope.expiresAt);
+}
+
+function allowsAgentShareInbound(
+  scope: AgentShareScope,
+  message: InboundOperationMessage,
+): boolean {
+  return (
+    (message.type === "fetch_agent_timeline_request" ||
+      message.type === "send_agent_message_request" ||
+      message.type === "agent_permission_response") &&
+    "agentId" in message &&
+    message.agentId === scope.agentId
+  );
+}
+
+function allowsAgentShareOutbound(
+  scope: AgentShareScope,
+  message: SessionOutboundMessage,
+): boolean {
+  if (message.type === "rpc_error" || message.type === "status") return true;
+  if (
+    message.type === "fetch_agent_timeline_response" ||
+    message.type === "send_agent_message_response" ||
+    message.type === "agent_permission_resolved"
+  ) {
+    return message.payload.agentId === scope.agentId;
+  }
+  return false;
+}
 
 export function permissionsForLegacyHubScopes(
   scopes: readonly string[],

@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Text, View } from "react-native";
+import { Switch, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import Folder from "lucide-react-native/icons/folder";
 import FolderPlus from "lucide-react-native/icons/folder-plus";
 import Plus from "lucide-react-native/icons/plus";
 import { AdaptiveModalSheet, type SheetKeyboard } from "@/components/adaptive-modal-sheet";
+import { EditingTextInput } from "@/components/ui/text-input";
+import { useHostFeature } from "@/runtime/host-features";
 import { HostPicker } from "@/components/hosts/host-picker";
 import { GitHubIcon } from "@/components/icons/github-icon";
 import { Button } from "@/components/ui/button";
@@ -138,7 +140,15 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
     remembered: rememberedLocation,
     projectPaths: recommendedPaths,
   });
-  const actions = useAddProjectActions({ hostId: state.hostId, setState, onClose });
+  const [protectProject, setProtectProject] = useState(false);
+  const [projectAccessCode, setProjectAccessCode] = useState("");
+  const supportsAccessCode = useHostFeature(state.hostId ?? "", "projectAccessCode");
+  const actions = useAddProjectActions({
+    hostId: state.hostId,
+    setState,
+    onClose,
+    ...projectProtectionOptions(supportsAccessCode, protectProject, projectAccessCode),
+  });
 
   // An offline host keeps its drafts, but nothing submits until it is back or the user picks
   // another host. Gated here, once, so the footer, Enter and the native Go key all agree.
@@ -333,12 +343,72 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
           testID="add-project-flow-tabs"
         />
       ) : null}
+      <ProjectAccessFields
+        visible={supportsAccessCode}
+        disabled={submitting}
+        protectProject={protectProject}
+        projectAccessCode={projectAccessCode}
+        onProtectProjectChange={setProtectProject}
+        onAccessCodeChange={setProjectAccessCode}
+      />
       {/* Keyed by tab so each tab's input mounts with its own draft and takes focus. */}
       <View key={host ? state.tab : "no-host"} style={styles.tabBody}>
         {body}
       </View>
     </AdaptiveModalSheet>
   );
+}
+
+function projectProtectionOptions(supported: boolean, protect: boolean, code: string) {
+  return {
+    protectProject: supported && protect,
+    accessCode: supported && protect ? code.trim() : undefined,
+  };
+}
+
+function ProjectAccessFields({
+  visible,
+  disabled,
+  protectProject,
+  projectAccessCode,
+  onProtectProjectChange,
+  onAccessCodeChange,
+}: {
+  visible: boolean;
+  disabled: boolean;
+  protectProject: boolean;
+  projectAccessCode: string;
+  onProtectProjectChange: (value: boolean) => void;
+  onAccessCodeChange: (value: string) => void;
+}) {
+  return visible ? (
+    <View style={styles.projectAccessSection}>
+      <View style={styles.projectAccessToggleRow}>
+        <View style={styles.projectAccessCopy}>
+          <Text style={styles.projectAccessLabel}>保护此项目</Text>
+          <Text style={styles.projectAccessHint}>其他人需要访问码才能查看或新建会话。</Text>
+        </View>
+        <Switch
+          value={protectProject}
+          onValueChange={onProtectProjectChange}
+          disabled={disabled}
+          accessibilityLabel="保护此项目"
+        />
+      </View>
+      {protectProject ? (
+        <EditingTextInput
+          initialValue={projectAccessCode}
+          onChangeText={onAccessCodeChange}
+          secureTextEntry
+          autoCapitalize="none"
+          autoCorrect={false}
+          editable={!disabled}
+          placeholder="项目访问码"
+          testID="add-project-access-code-input"
+        />
+      ) : null}
+    </View>
+  ) : null;
 }
 
 function blockSubmitWhen<TabView extends AddProjectTabView>(
@@ -449,6 +519,21 @@ function NoHosts({ onClose }: { onClose: () => void }) {
 }
 
 const styles = StyleSheet.create((theme) => ({
+  projectAccessSection: {
+    gap: theme.spacing[2],
+    paddingHorizontal: theme.spacing[4],
+    paddingBottom: theme.spacing[3],
+  },
+  projectAccessToggleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: theme.spacing[3],
+  },
+  projectAccessCopy: { flex: 1, gap: theme.spacing[1] },
+  projectAccessLabel: { color: theme.colors.foreground, fontWeight: "600" },
+  projectAccessHint: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
+
   content: {
     flex: 1,
     minHeight: 0,

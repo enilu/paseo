@@ -7,6 +7,7 @@ import CircleAlert from "lucide-react-native/icons/circle-alert";
 import CircleCheck from "lucide-react-native/icons/circle-check";
 import CircleX from "lucide-react-native/icons/circle-x";
 import ExternalLink from "lucide-react-native/icons/external-link";
+import LockKeyhole from "lucide-react-native/icons/lock-keyhole";
 import Settings from "lucide-react-native/icons/settings";
 import Trash2 from "lucide-react-native/icons/trash";
 import { NoProjectFolderIcon } from "@/components/icons/no-project-folder-icon";
@@ -59,11 +60,14 @@ import { resolveProjectCreateHost } from "@/utils/sidebar-project-row-model";
 import { getStatusDotColor } from "@/utils/status-dot-color";
 import { OpenInFileManagerMenuItem } from "@/workspace/open-in-file-manager/menu-item";
 import { useSidebarModelStores } from "./model-provider";
+import { ProjectAccessDialog } from "@/components/project-access-dialog";
+import { projectAccessKey, useProjectAccessStore } from "@/stores/project-access-store";
 import { resolveNoProjectCreateServerId } from "./projection";
 import { useSidebarDragPressGuard } from "./sidebar-drag-sequence";
 import type { CreateTarget, Fold, Header, Mark, ProjectHeaderMenu } from "./types";
 
 const ThemedExternalLink = withUnistyles(ExternalLink);
+const ThemedLockKeyhole = withUnistyles(LockKeyhole);
 const ThemedTrash2 = withUnistyles(Trash2);
 const ThemedSettings = withUnistyles(Settings);
 const ThemedCircleAlert = withUnistyles(CircleAlert);
@@ -276,6 +280,13 @@ function GroupHeaderWithMenu({
   const [isHovered, setIsHovered] = useState(false);
   const [isHighlighted, setIsHighlighted] = useState(false);
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
+  const [accessDialogVisible, setAccessDialogVisible] = useState(false);
+  const closeAccessDialog = useCallback(() => setAccessDialogVisible(false), []);
+  const unlockedProjectKeys = useProjectAccessStore((state) => state.unlockedKeys);
+  const lockedHost = menu.hosts.find(
+    (host) =>
+      host.locked && !unlockedProjectKeys.has(projectAccessKey(host.serverId, host.projectId)),
+  );
   const sidebarSurface = useSidebarSurface();
   const surfaceStyles = useSidebarSurfaceStyles();
   const localDaemonServerId = useLocalDaemonServerId();
@@ -290,9 +301,13 @@ function GroupHeaderWithMenu({
 
   const handlePress = useCallback(() => {
     if (consumeDidDrag()) return;
+    if (lockedHost) {
+      setAccessDialogVisible(true);
+      return;
+    }
     if (header.collapsed) onExpand?.();
     onToggleFold(header.fold);
-  }, [consumeDidDrag, header.collapsed, header.fold, onExpand, onToggleFold]);
+  }, [consumeDidDrag, header.collapsed, header.fold, lockedHost, onExpand, onToggleFold]);
 
   const handlePointerEnter = useCallback(
     (event: PointerEvent) => {
@@ -353,6 +368,7 @@ function GroupHeaderWithMenu({
           isHovered={isHovered}
           backdrop={backdrop}
           isArchiving={isRemoving}
+          isLocked={Boolean(lockedHost)}
           onBeforeCreateNavigate={onBeforeCreateNavigate}
         />
       </ContextMenuTrigger>
@@ -360,26 +376,37 @@ function GroupHeaderWithMenu({
   );
 
   return (
-    <ContextMenu
-      enabledOnMobile={false}
-      open={contextMenuOpen}
-      onOpenChange={handleContextMenuOpenChange}
-    >
-      {draggable ? <DragHandle variant="container">{headerTrigger}</DragHandle> : headerTrigger}
-      <ContextMenuContent
-        align="start"
-        width={220}
-        testID={`sidebar-project-context-menu-${menu.viewKey}`}
+    <>
+      <ContextMenu
+        enabledOnMobile={false}
+        open={contextMenuOpen}
+        onOpenChange={handleContextMenuOpenChange}
       >
-        <ProjectMenuItems
-          projectViewKey={menu.viewKey}
-          settingsTarget={settingsTarget}
-          projectPath={projectPath}
-          onRemoveProject={removeProject}
-          removeProjectStatus={isRemoving ? "pending" : "idle"}
+        {draggable ? <DragHandle variant="container">{headerTrigger}</DragHandle> : headerTrigger}
+        <ContextMenuContent
+          align="start"
+          width={220}
+          testID={`sidebar-project-context-menu-${menu.viewKey}`}
+        >
+          <ProjectMenuItems
+            projectViewKey={menu.viewKey}
+            settingsTarget={settingsTarget}
+            projectPath={projectPath}
+            onRemoveProject={removeProject}
+            removeProjectStatus={isRemoving ? "pending" : "idle"}
+          />
+        </ContextMenuContent>
+      </ContextMenu>
+      {lockedHost ? (
+        <ProjectAccessDialog
+          serverId={lockedHost.serverId}
+          projectId={lockedHost.projectId}
+          projectName={menu.projectName}
+          visible={accessDialogVisible}
+          onClose={closeAccessDialog}
         />
-      </ContextMenuContent>
-    </ContextMenu>
+      ) : null}
+    </>
   );
 }
 
@@ -476,12 +503,14 @@ function GroupHeaderBody({
   isHovered,
   backdrop,
   isArchiving,
+  isLocked = false,
   onBeforeCreateNavigate,
 }: {
   header: Header;
   isHovered: boolean;
   backdrop: SidebarSurfaceBackdrop;
   isArchiving: boolean;
+  isLocked?: boolean;
   onBeforeCreateNavigate?: () => void;
 }) {
   const { t } = useTranslation();
@@ -489,7 +518,7 @@ function GroupHeaderBody({
   const isTouchSizing = controlSizingForLayout(useIsCompactFormFactor()) === "touch";
 
   const stores = useSidebarModelStores();
-  const create = header.create;
+  const create = isLocked ? null : header.create;
   const handleCreate = useCallback(() => {
     if (!create) return;
     navigateToCreateTarget(create, stores.selectionStore.getRawServerId(), onBeforeCreateNavigate);
@@ -524,6 +553,7 @@ function GroupHeaderBody({
           <Text style={sidebarGroupStyles.name} numberOfLines={1}>
             {header.title}
           </Text>
+          {isLocked ? <ThemedLockKeyhole size={13} uniProps={foregroundMutedColorMapping} /> : null}
           {showInlineChevron ? (
             <SidebarInlineChevron
               collapsed={header.collapsed}

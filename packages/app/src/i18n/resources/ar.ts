@@ -435,6 +435,20 @@ export const ar: TranslationResources = {
       unarchive: "إلغاء الأرشفة",
       unarchiving: "جارٍ إلغاء الأرشفة...",
     },
+    share: {
+      hostAddressRequired: "اضبط عنوان اتصال مباشر لهذا المضيف لإنشاء روابط المشاركة.",
+      action: "مشاركة الجلسة",
+      title: "مشاركة الجلسة؟",
+      warning: "يتضمن الرابط المشفر المطالبات والاستدلال ومخرجات الأدوات غير التابعة لـ Shell. يمكن لأي شخص لديه الرابط عرض هذه اللقطة لمدة 7 أيام.",
+      confirm: "إنشاء رابط المشاركة",
+      creating: "جارٍ إنشاء رابط مشاركة مشفر…",
+      copyFailed: "تعذر نسخ رابط المشاركة. حاول مرة أخرى.",
+      copied: "تم نسخ رابط المشاركة",
+      failed: "تعذر إنشاء رابط المشاركة. حاول مرة أخرى.",
+      allowCollaboration: "السماح بمتابعة الجلسة عبر الرابط",
+      collaborationWarning: "يمكن لأي شخص لديه الرابط إرسال رسائل إلى هذا الوكيل لمدة 7 أيام باستخدام أدواتك وأذوناتك. يجب أن يبقى المضيف متصلاً.",
+    },
+  
   },
   archivedAgents: {
     title: "الوكلاء المؤرشفون",
@@ -1386,6 +1400,14 @@ export const ar: TranslationResources = {
         generic: "قم بإعداد {{brand}} على هذا المضيف لاستخدام ميزاته.",
       },
     },
+    access: {
+      description: "Enter the access code to view or continue this workspace.",
+      placeholder: "Access code",
+      unlock: "Unlock",
+      unlocking: "Unlocking...",
+      incorrectCode: "Incorrect access code",
+    },
+  
   },
   workspaceLabels: {
     title: "التسميات",
@@ -1735,6 +1757,8 @@ export const ar: TranslationResources = {
       branchInWorktree:
         "الفرع {{branch}} مفعّل في {{path}}. اختر شجرة العمل هذه من شجرة عمل موجودة، أو أنشئ فرعًا جديدًا منه.",
       noProjectUnsupported: "حدّث المضيف لبدء مساحة عمل بلا مشروع.",
+      accessCodeRequired: "Enter an access code",
+    
     },
     tooltips: {
       project: "Choose the project",
@@ -1784,6 +1808,12 @@ export const ar: TranslationResources = {
       promptPlaceholder: "Prompt {{name}}",
       commandPlaceholder: "Run a command, or leave empty for a blank terminal",
     },
+    accessCode: {
+      label: "Protect this workspace",
+      hint: "Others can see its title, but need the access code to open it.",
+      placeholder: "Access code",
+    },
+  
   },
   desktop: {
     windowControls: {
@@ -2763,6 +2793,8 @@ export const ar: TranslationResources = {
         unableToConnect:
           "تعذّر الاتصال. تحقق من العنوان والمنفذ وتأكد من إمكانية الوصول إلى هذا المضيف.",
         details: "التفاصيل:{{detail}}",
+        passwordRequired: "أدخل كلمة مرور daemon",
+      
       },
     },
     remoteSsh: {
@@ -3233,6 +3265,8 @@ export const ar: TranslationResources = {
       permissions: "الأذونات",
       diagnostics: "التشخيص",
       about: "عن",
+      releaseNotes: en.settings.sections.releaseNotes,
+    
     },
     clientHosts: {
       title: "المضيفون المحفوظون",
@@ -3568,6 +3602,8 @@ export const ar: TranslationResources = {
           zhCN: "中文",
         },
       },
+      codexNativeHistory: en.settings.general.codexNativeHistory,
+    
     },
     diagnostics: {
       title: "التشخيص",
@@ -3734,6 +3770,27 @@ export const ar: TranslationResources = {
           "معاينة مباشرة لطباعة المحتوى وموضوع بناء الجملة وخط التعليمات البرمجية",
         previewContent: "معاينة المحتوى والرمز",
       },
+      background: {
+        title: "خلفية مخصصة",
+        configured: "تم تفعيل صورة الخلفية",
+        notConfigured: "لم يتم تعيين صورة خلفية",
+        description: "PNG أو JPEG أو WebP بحجم يصل إلى 20 ميغابايت. تبقى الصورة على هذا الجهاز.",
+        choose: "اختيار صورة",
+        replace: "استبدال الصورة",
+        remove: "إزالة",
+        opacity: "عتامة الخلفية",
+        opacityHint: "مدى وضوح الصورة خلف الواجهة (20–100٪)",
+        blur: "تمويه الخلفية",
+        blurHint: "تنعيم الصورة خلف الواجهة (0–20 بكسل)",
+        errorTitle: "خلفية مخصصة",
+        errors: {
+          "unsupported-type": "اختر صورة PNG أو JPEG أو WebP.",
+          "too-large": "اختر صورة أصغر من 20 ميغابايت.",
+          saveFailed: "تعذر حفظ صورة الخلفية.",
+          removeFailed: "تعذرت إزالة صورة الخلفية.",
+        },
+      },
+    
     },
     shortcuts: {
       dialogTitle: "الاختصارات",
@@ -4466,6 +4523,8 @@ export const ar: TranslationResources = {
       discardMessage: "لديك تغييرات غير محفوظة في هذا المشروع.",
       discardConfirm: "تجاهل",
     },
+    releaseNotes: en.settings.releaseNotes,
+  
   },
   externalProtocolPrompt: {
     title: "فتح رابط خارجي",

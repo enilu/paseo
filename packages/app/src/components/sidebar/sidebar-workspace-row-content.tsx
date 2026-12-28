@@ -11,11 +11,13 @@ import Check from "lucide-react-native/icons/check";
 import CircleAlert from "lucide-react-native/icons/circle-alert";
 import Folder from "lucide-react-native/icons/folder";
 import FolderGit2 from "lucide-react-native/icons/folder-git-2";
+import LockKeyhole from "lucide-react-native/icons/lock-keyhole";
 import Monitor from "lucide-react-native/icons/monitor";
 import { archivedMarkStyles, archivedRowRecedes } from "@/components/archived-mark";
 import { bySizing } from "@/components/ui/control-geometry";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { ProjectStatusIndicator } from "@/components/sidebar/project-leading-visual";
+import { titleInitial } from "@/utils/title-initial";
 
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import {
@@ -71,6 +73,9 @@ const foregroundMutedColorMapping = (theme: Theme) => ({
 const ThemedCheck = withUnistyles(Check);
 const ThemedCircleAlert = withUnistyles(CircleAlert);
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
+const ThemedLockKeyhole = withUnistyles(LockKeyhole, (theme) => ({
+  color: theme.colors.foregroundMuted,
+}));
 
 export function SidebarWorkspaceRowFrame({
   workspace,
@@ -135,7 +140,13 @@ export function SidebarWorkspaceRowFrame({
       workspace={workspace}
       prHint={workspace.prHint}
       isDragging={isDragging}
-      disabled={contextMenuOpen || isEditingTitle || isSelectionMode || showArchiveIndicator}
+      disabled={
+        contextMenuOpen ||
+        isEditingTitle ||
+        isSelectionMode ||
+        showArchiveIndicator ||
+        workspace.locked === true
+      }
     >
       {content}
     </WorkspaceHoverCard>
@@ -154,6 +165,7 @@ export type SidebarWorkspaceRowSubject = Pick<
   | "statusBucket"
   | "workspaceKind"
   | "labels"
+  | "locked"
   | "waitingOn"
   | "heartbeatCount"
   | "prHint"
@@ -190,9 +202,10 @@ function WorkspaceRowLeadingVisual({
   if (leadingProjectName && workspace.projectViewKey !== null) {
     return (
       <ProjectStatusIndicator
-        iconDataUri={leadingProjectIconDataUri}
-        displayName={leadingProjectName}
-        projectViewKey={workspace.projectViewKey}
+        iconDataUri={null}
+        displayName={workspace.name}
+        initial={titleInitial(workspace.name)}
+        projectViewKey={workspace.workspaceId}
         statusBucket={workspace.statusBucket}
         backdrop={backdrop}
         loading={isLoading}
@@ -301,6 +314,12 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
                 {workspaceLabel}
               </Text>
             )}
+            {workspace.locked ? (
+              <ThemedLockKeyhole
+                size={12}
+                testID={`sidebar-workspace-lock-${workspace.workspaceKey}`}
+              />
+            ) : null}
             <WorkspaceTitleTrailing
               workspaceKey={workspace.workspaceKey}
               waitingOn={workspace.waitingOn}
@@ -309,17 +328,19 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
               {children}
             </WorkspaceTitleTrailing>
           </View>
-          <View style={metaStyle}>
-            <WorkspaceMetaRow
-              currentBranch={workspace.currentBranch}
-              projectName={leadingProjectName}
-              hostBadge={hostBadge ?? null}
-              prHint={workspace.prHint}
-              serviceSummary={serviceSummary}
-              labels={labels}
-              workspace={workspace}
-            />
-          </View>
+          {workspace.locked ? null : (
+            <View style={metaStyle}>
+              <WorkspaceMetaRow
+                currentBranch={workspace.currentBranch}
+                projectName={leadingProjectName}
+                hostBadge={hostBadge ?? null}
+                prHint={workspace.prHint}
+                serviceSummary={serviceSummary}
+                labels={labels}
+                workspace={workspace}
+              />
+            </View>
+          )}
         </View>
       </View>
       {!isSelectionMode && showShortcutBadge && shortcutNumber !== null ? (

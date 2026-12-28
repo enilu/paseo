@@ -139,6 +139,8 @@ import {
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { useOpenProject } from "@/hooks/use-open-project";
 import { useAppSettings } from "@/hooks/use-settings";
+import { CustomBackgroundLayer } from "@/custom-background/custom-background-layer";
+import { useCustomBackground } from "@/custom-background/context";
 import { useOpenAgentListGesture } from "@/mobile-panels/gestures";
 import { MobilePanelsProvider, useIsMobilePanelActive } from "@/mobile-panels/provider";
 import { CoreActionsProvider, useAppShellActions, useCoreKeyboardShortcuts } from "@/core-actions";
@@ -600,10 +602,16 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
     isSettingsRoot: isSettingsRootRoute,
   });
 
+  const { url: customBackgroundUrl } = useCustomBackground();
+  const appSurfaceStyle = customBackgroundUrl ? layoutStyles.rootFill : layoutStyles.surfaceFill;
+
   return (
     <AppContainerLifetime sidebarGesturesEnabled={sidebarGesturesEnabled}>
-      <AppSurfaceStack compact={isCompactLayout} style={layoutStyles.surfaceFill}>
-        {workspaceChrome}
+      <AppSurfaceStack compact={isCompactLayout} style={appSurfaceStyle}>
+        <>
+          <CustomBackgroundLayer opacity={1} blur={settings.backgroundBlur} />
+          {workspaceChrome}
+        </>
         {overlayHosts}
       </AppSurfaceStack>
     </AppContainerLifetime>
@@ -666,7 +674,7 @@ function MobileGestureWrapper({
     <GestureDetector gesture={openGesture} touchAction={MOBILE_WEB_GESTURE_TOUCH_ACTION}>
       <View
         collapsable={false}
-        style={layoutStyles.surfaceFill}
+        style={layoutStyles.rootFill}
         testID={isCompactLayout ? "compact-shell" : "wide-shell"}
       >
         {children}
@@ -960,7 +968,7 @@ function RootAppTree() {
       onTouchStart={reportNativeUserActivity}
       onTouchEnd={reportNativeUserActivity}
     >
-      <View style={layoutStyles.surfaceFill}>
+      <View style={layoutStyles.rootFill}>
         <IconStrokeProvider>
           <AddHostProvider>
             <RootProviders>
@@ -997,6 +1005,10 @@ export default function RootLayout() {
 }
 
 const layoutStyles = StyleSheet.create((theme) => ({
+  rootFill: {
+    flex: 1,
+    position: "relative",
+  },
   surfaceFill: {
     flex: 1,
     backgroundColor: theme.colors.surface0,

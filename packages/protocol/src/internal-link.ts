@@ -8,6 +8,7 @@ export const INTERNAL_SETTINGS_SECTION_SLUGS = [
   "chat",
   "shortcuts",
   "notifications",
+  "release-notes",
   "about",
 ] as const;
 

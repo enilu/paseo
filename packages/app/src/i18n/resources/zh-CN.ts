@@ -427,6 +427,20 @@ export const zhCN: TranslationResources = {
       unarchive: "取消归档",
       unarchiving: "正在取消归档...",
     },
+    share: {
+      hostAddressRequired: "请先为此主机配置直连地址，再创建分享链接。",
+      action: "分享会话",
+      title: "分享会话？",
+      warning: "加密链接包含提示词、推理和非 Shell 工具输出。获得链接的人可在 7 天内查看这份历史快照。",
+      confirm: "创建分享链接",
+      creating: "正在创建加密分享链接…",
+      copyFailed: "无法复制分享链接，请重试。",
+      copied: "分享链接已复制",
+      failed: "无法创建分享链接，请重试。",
+      allowCollaboration: "允许通过链接继续会话",
+      collaborationWarning: "获得链接的人可在 7 天内向此 Agent 发送消息，并使用你配置的工具和权限。你的 Host 必须保持在线。",
+    },
+  
   },
   archivedAgents: {
     title: "已归档的智能体",
@@ -1352,6 +1366,14 @@ export const zhCN: TranslationResources = {
         generic: "在此主机上设置 {{brand}} 以使用其功能。",
       },
     },
+    access: {
+      description: "输入访问码后才能查看或继续这个 workspace。",
+      placeholder: "访问码",
+      unlock: "解锁",
+      unlocking: "正在解锁...",
+      incorrectCode: "访问码不正确",
+    },
+  
   },
   workspaceLabels: {
     title: "标签",
@@ -1679,6 +1701,8 @@ export const zhCN: TranslationResources = {
       branchInWorktree:
         "{{branch}} 已在 {{path}} 中检出。在“已有 worktree”中选择该 worktree，或从它创建新分支。",
       noProjectUnsupported: "更新主机以新建无项目的工作区。",
+      accessCodeRequired: "请输入访问码",
+    
     },
     tooltips: {
       project: "选择项目",
@@ -1728,6 +1752,12 @@ export const zhCN: TranslationResources = {
       promptPlaceholder: "向 {{name}} 发送提示词",
       commandPlaceholder: "输入要运行的命令，或留空以打开空白终端",
     },
+    accessCode: {
+      label: "保护这个 workspace",
+      hint: "其他人可以看到标题，但需要访问码才能打开。",
+      placeholder: "访问码",
+    },
+  
   },
   desktop: {
     windowControls: {
@@ -2687,6 +2717,8 @@ export const zhCN: TranslationResources = {
         tlsError: "TLS 错误。除非此主机前方配置了 HTTPS，否则请关闭 SSL。",
         unableToConnect: "无法连接。请检查地址、端口，并确认此主机可达。",
         details: "详情：{{detail}}",
+        passwordRequired: "请输入 daemon 密码",
+      
       },
     },
     remoteSsh: {
@@ -3119,6 +3151,8 @@ export const zhCN: TranslationResources = {
       permissions: "权限",
       diagnostics: "诊断",
       about: "关于",
+      releaseNotes: "版本记录",
+    
     },
     clientHosts: {
       title: "已保存的主机",
@@ -3482,6 +3516,12 @@ export const zhCN: TranslationResources = {
           zhCN: "简体中文",
         },
       },
+      codexNativeHistory: {
+        label: "显示 Codex 原生历史",
+        description: "在“导入会话”中包含 Codex App 和 codex-web 会话",
+        accessibilityLabel: "显示 Codex 原生历史",
+      },
+    
     },
     diagnostics: {
       title: "诊断",
@@ -3645,6 +3685,27 @@ export const zhCN: TranslationResources = {
         previewAccessibility: "内容排版、语法主题和代码字体的实时预览",
         previewContent: "内容和代码预览",
       },
+      background: {
+        title: "自定义背景",
+        configured: "已启用背景图片",
+        notConfigured: "尚未设置背景图片",
+        description: "支持 20 MB 以内的 PNG、JPEG 或 WebP，图片仅保存在当前设备。",
+        choose: "选择图片",
+        replace: "更换图片",
+        remove: "移除",
+        opacity: "背景透明度",
+        opacityHint: "调整背景图片在界面后的显示强度（20–100%）",
+        blur: "背景模糊",
+        blurHint: "柔化界面后的背景图片（0–20 px）",
+        errorTitle: "自定义背景",
+        errors: {
+          "unsupported-type": "请选择 PNG、JPEG 或 WebP 图片。",
+          "too-large": "请选择小于 20 MB 的图片。",
+          saveFailed: "无法保存背景图片。",
+          removeFailed: "无法移除背景图片。",
+        },
+      },
+    
     },
     shortcuts: {
       dialogTitle: "快捷键",
@@ -4380,6 +4441,10 @@ export const zhCN: TranslationResources = {
       discardMessage: "此项目有未保存的更改。",
       discardConfirm: "放弃",
     },
+    releaseNotes: {
+      description: "这里手工记录正式发布版本的功能变化，不会根据每次 Git 提交自动生成。",
+    },
+  
   },
   externalProtocolPrompt: {
     title: "打开外部链接",

@@ -20,6 +20,8 @@ export interface PaseoRecentProviderSessionsOptions extends PaseoRequestOptions 
   limit?: number;
   /** Search text. Needs a host with `importSessionSearch`. */
   query?: string;
+  /** When false, omit Codex CLI sessions that Paseo never managed. */
+  includeExternalCodexHistory?: boolean;
 }
 
 export interface PaseoRecentProviderSessionsResult {
@@ -52,7 +54,7 @@ export async function listRecentProviderSessions(
   client: DaemonClient,
   options: PaseoRecentProviderSessionsOptions = {},
 ): Promise<PaseoRecentProviderSessionsResult> {
-  const { cwd, providers, since, limit } = options;
+  const { cwd, providers, since, limit, includeExternalCodexHistory } = options;
   const query = options.query?.trim();
   if (query) {
     // COMPAT(importSessionSearch): added in v0.8.0, remove gate after 2027-03-02.
@@ -67,6 +69,7 @@ export async function listRecentProviderSessions(
       since,
       limit,
       query: query || undefined,
+      includeExternalCodexHistory,
     });
   return {
     entries,

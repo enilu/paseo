@@ -432,6 +432,20 @@ export const fr: TranslationResources = {
       unarchive: "Désarchiver",
       unarchiving: "Désarchivage...",
     },
+    share: {
+      hostAddressRequired: "Configurez une adresse directe pour cet hôte afin de créer des liens de partage.",
+      action: "Partager la session",
+      title: "Partager la session ?",
+      warning: "Le lien chiffré inclut les messages, le raisonnement et les résultats des outils hors Shell. Toute personne ayant le lien peut consulter cet instantané pendant 7 jours.",
+      confirm: "Créer le lien",
+      creating: "Création du lien chiffré…",
+      copyFailed: "Impossible de copier le lien de partage. Réessayez.",
+      copied: "Lien de partage copié",
+      failed: "Impossible de créer le lien. Réessayez.",
+      allowCollaboration: "Autoriser la poursuite de la session via le lien",
+      collaborationWarning: "Toute personne ayant le lien peut envoyer des messages à cet agent pendant 7 jours avec vos outils et autorisations. Votre hôte doit rester en ligne.",
+    },
+  
   },
   archivedAgents: {
     title: "Agents archivés",
@@ -1370,6 +1384,14 @@ export const fr: TranslationResources = {
         generic: "Configurez {{brand}} sur cet hôte pour utiliser ses fonctionnalités.",
       },
     },
+    access: {
+      description: "Enter the access code to view or continue this workspace.",
+      placeholder: "Access code",
+      unlock: "Unlock",
+      unlocking: "Unlocking...",
+      incorrectCode: "Incorrect access code",
+    },
+  
   },
   workspaceLabels: {
     title: "Étiquettes",
@@ -1703,6 +1725,8 @@ export const fr: TranslationResources = {
       branchInWorktree:
         "{{branch}} est extraite dans {{path}}. Choisissez ce worktree dans Worktree existant, ou créez une branche à partir d’elle.",
       noProjectUnsupported: "Mettez à jour l’hôte pour démarrer un espace de travail sans projet.",
+      accessCodeRequired: "Enter an access code",
+    
     },
     tooltips: {
       project: "Choisir le projet",
@@ -1752,6 +1776,12 @@ export const fr: TranslationResources = {
       promptPlaceholder: "Prompt pour {{name}}",
       commandPlaceholder: "Saisissez une commande, ou laissez vide pour un terminal vierge",
     },
+    accessCode: {
+      label: "Protect this workspace",
+      hint: "Others can see its title, but need the access code to open it.",
+      placeholder: "Access code",
+    },
+  
   },
   desktop: {
     windowControls: {
@@ -2778,6 +2808,8 @@ export const fr: TranslationResources = {
         unableToConnect:
           "Impossible de se connecter. Vérifiez l’adresse, le port et que cet hôte est joignable.",
         details: "Détails : {{detail}}",
+        passwordRequired: "Saisissez le mot de passe du daemon",
+      
       },
     },
     remoteSsh: {
@@ -3217,6 +3249,8 @@ export const fr: TranslationResources = {
       permissions: "Autorisations",
       diagnostics: "Diagnostic",
       about: "À propos",
+      releaseNotes: en.settings.sections.releaseNotes,
+    
     },
     clientHosts: {
       title: "Hôtes enregistrés",
@@ -3602,6 +3636,8 @@ export const fr: TranslationResources = {
           zhCN: "中文",
         },
       },
+      codexNativeHistory: en.settings.general.codexNativeHistory,
+    
     },
     diagnostics: {
       title: "Diagnostic",
@@ -3773,6 +3809,27 @@ export const fr: TranslationResources = {
           "Aperçu en direct de la typographie du contenu, du thème de syntaxe et de la police du code",
         previewContent: "Aperçu du contenu et du code",
       },
+      background: {
+        title: "Arrière-plan personnalisé",
+        configured: "Image d’arrière-plan activée",
+        notConfigured: "Aucune image d’arrière-plan",
+        description: "PNG, JPEG ou WebP jusqu’à 20 Mo. L’image reste sur cet appareil.",
+        choose: "Choisir une image",
+        replace: "Remplacer l’image",
+        remove: "Supprimer",
+        opacity: "Opacité de l’arrière-plan",
+        opacityHint: "Intensité d’affichage de l’image derrière l’interface (20–100 %)",
+        blur: "Flou de l’arrière-plan",
+        blurHint: "Adoucit l’image derrière l’interface (0–20 px)",
+        errorTitle: "Arrière-plan personnalisé",
+        errors: {
+          "unsupported-type": "Choisissez une image PNG, JPEG ou WebP.",
+          "too-large": "Choisissez une image de moins de 20 Mo.",
+          saveFailed: "Impossible d’enregistrer l’image d’arrière-plan.",
+          removeFailed: "Impossible de supprimer l’image d’arrière-plan.",
+        },
+      },
+    
     },
     shortcuts: {
       dialogTitle: "Raccourcis",
@@ -4527,6 +4584,8 @@ export const fr: TranslationResources = {
       discardMessage: "Vous avez des modifications non enregistrées pour ce projet.",
       discardConfirm: "Ignorer",
     },
+    releaseNotes: en.settings.releaseNotes,
+  
   },
   externalProtocolPrompt: {
     title: "Ouvrir un lien externe",

@@ -26,6 +26,8 @@ export interface HeldProviderSession {
 
 export interface ImportHoldings {
   sessions: HeldProviderSession[];
+  /** All provider session handles Paseo has ever managed (including archived foreground agents). */
+  knownSessions?: ReadonlyArray<{ provider: string; handle: string }>;
   /** Which of the asked-about agents are archived and offered for import again. */
   restorableAgentIds: Set<string>;
 }
@@ -424,6 +426,13 @@ export class AgentStorageTable {
           `WHERE ${HOLDS_SESSIONS_SQL}`,
       ),
     );
+    const knownSessions = this.database.read((sql) =>
+      sql.all<{ provider: string; handle: string }>(
+        "SELECT CASE held.is_current WHEN 1 THEN agents.provider ELSE held.provider END " +
+          "AS provider, held.session_id AS handle " +
+          "FROM agents CROSS JOIN agent_provider_sessions AS held ON held.agent_id = agents.id",
+      ),
+    );
     const restorableAgentIds = this.readIds(
       "SELECT id FROM agents " +
         `WHERE id IN (SELECT value FROM json_each(?)) AND NOT ${HOLDS_SESSIONS_SQL}`,
@@ -435,6 +444,7 @@ export class AgentStorageTable {
         handle,
         isSessionId: isSessionId === 1,
       })),
+      knownSessions,
       restorableAgentIds: new Set(restorableAgentIds),
     };
   }

@@ -435,6 +435,20 @@ export const ru: TranslationResources = {
       unarchive: "Разархивировать",
       unarchiving: "Разархивация...",
     },
+    share: {
+      hostAddressRequired: "Настройте прямой адрес этого хоста для создания ссылок общего доступа.",
+      action: "Поделиться сеансом",
+      title: "Поделиться сеансом?",
+      warning: "Зашифрованная ссылка содержит запросы, рассуждения и вывод инструментов, кроме Shell. Любой, у кого есть ссылка, может просматривать этот снимок в течение 7 дней.",
+      confirm: "Создать ссылку",
+      creating: "Создание зашифрованной ссылки…",
+      copyFailed: "Не удалось скопировать ссылку. Попробуйте ещё раз.",
+      copied: "Ссылка скопирована",
+      failed: "Не удалось создать ссылку. Повторите попытку.",
+      allowCollaboration: "Разрешить продолжение сеанса по ссылке",
+      collaborationWarning: "Любой, у кого есть ссылка, может отправлять сообщения этому агенту в течение 7 дней с вашими инструментами и разрешениями. Хост должен оставаться в сети.",
+    },
+  
   },
   archivedAgents: {
     title: "Архивные агенты",
@@ -1379,6 +1393,14 @@ export const ru: TranslationResources = {
         generic: "Настройте {{brand}} на этом хосте, чтобы использовать его функции.",
       },
     },
+    access: {
+      description: "Enter the access code to view or continue this workspace.",
+      placeholder: "Access code",
+      unlock: "Unlock",
+      unlocking: "Unlocking...",
+      incorrectCode: "Incorrect access code",
+    },
+  
   },
   workspaceLabels: {
     title: "Метки",
@@ -1719,6 +1741,8 @@ export const ru: TranslationResources = {
       branchInWorktree:
         "Ветка {{branch}} уже открыта в {{path}}. Выберите этот worktree в «Существующий worktree» или создайте от неё новую ветку.",
       noProjectUnsupported: "Обновите хост, чтобы начать рабочее пространство без проекта.",
+      accessCodeRequired: "Enter an access code",
+    
     },
     tooltips: {
       project: "Выберите проект",
@@ -1769,6 +1793,12 @@ export const ru: TranslationResources = {
       commandPlaceholder:
         "Введите команду или оставьте поле пустым, чтобы открыть терминал без запуска команды",
     },
+    accessCode: {
+      label: "Protect this workspace",
+      hint: "Others can see its title, but need the access code to open it.",
+      placeholder: "Access code",
+    },
+  
   },
   desktop: {
     windowControls: {
@@ -2771,6 +2801,8 @@ export const ru: TranslationResources = {
         unableToConnect:
           "Не удаётся подключиться. Проверьте адрес, порт и доступность этого хоста.",
         details: "Подробности: {{detail}}",
+        passwordRequired: "Введите пароль daemon",
+      
       },
     },
     remoteSsh: {
@@ -3209,6 +3241,8 @@ export const ru: TranslationResources = {
       permissions: "Разрешения",
       diagnostics: "Диагностика",
       about: "О приложении",
+      releaseNotes: en.settings.sections.releaseNotes,
+    
     },
     clientHosts: {
       title: "Сохранённые хосты",
@@ -3591,6 +3625,8 @@ export const ru: TranslationResources = {
           zhCN: "简体中文",
         },
       },
+      codexNativeHistory: en.settings.general.codexNativeHistory,
+    
     },
     diagnostics: {
       title: "Диагностика",
@@ -3760,6 +3796,27 @@ export const ru: TranslationResources = {
           "Предварительный просмотр типографики содержимого, темы синтаксиса и шрифта кода в реальном времени.",
         previewContent: "Предварительный просмотр содержимого и кода",
       },
+      background: {
+        title: "Пользовательский фон",
+        configured: "Фоновое изображение включено",
+        notConfigured: "Фоновое изображение не выбрано",
+        description: "PNG, JPEG или WebP размером до 20 МБ. Изображение хранится только на этом устройстве.",
+        choose: "Выбрать изображение",
+        replace: "Заменить изображение",
+        remove: "Удалить",
+        opacity: "Прозрачность фона",
+        opacityHint: "Интенсивность изображения за интерфейсом (20–100%)",
+        blur: "Размытие фона",
+        blurHint: "Смягчает изображение за интерфейсом (0–20 пкс)",
+        errorTitle: "Пользовательский фон",
+        errors: {
+          "unsupported-type": "Выберите изображение PNG, JPEG или WebP.",
+          "too-large": "Выберите изображение размером менее 20 МБ.",
+          saveFailed: "Не удалось сохранить фоновое изображение.",
+          removeFailed: "Не удалось удалить фоновое изображение.",
+        },
+      },
+    
     },
     shortcuts: {
       dialogTitle: "Сочетания клавиш",
@@ -4518,6 +4575,8 @@ export const ru: TranslationResources = {
       discardMessage: "В этом проекте есть несохранённые изменения.",
       discardConfirm: "Отменить",
     },
+    releaseNotes: en.settings.releaseNotes,
+  
   },
   externalProtocolPrompt: {
     title: "Открыть внешнюю ссылку",

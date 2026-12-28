@@ -24,6 +24,7 @@ import Server from "lucide-react-native/icons/server";
 import Boxes from "lucide-react-native/icons/boxes";
 import Keyboard from "lucide-react-native/icons/keyboard";
 import Info from "lucide-react-native/icons/info";
+import ScrollText from "lucide-react-native/icons/scroll-text";
 import Bell from "lucide-react-native/icons/bell";
 import Plus from "lucide-react-native/icons/plus";
 import FolderOpen from "lucide-react-native/icons/folder-open";
@@ -38,6 +39,7 @@ import Layers from "lucide-react-native/icons/layers";
 import Laptop from "lucide-react-native/icons/laptop";
 import Cable from "lucide-react-native/icons/cable";
 import { McpServerSettings } from "@/mcp-server";
+import { ReleaseNotesPage } from "@/screens/settings/release-notes-page";
 import { useHostFeature } from "@/runtime/host-features";
 import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
 import { ComboboxTrigger, type ComboboxTriggerState } from "@/components/ui/combobox-trigger";
@@ -225,6 +227,7 @@ const SIDEBAR_SECTION_ITEMS: SidebarSectionItem[] = [
     labelKey: "settings.sections.notifications",
     icon: Bell,
   },
+  { id: "release-notes", labelKey: "settings.sections.releaseNotes", icon: ScrollText, Content: ReleaseNotesPage },
   { id: "about", labelKey: "settings.sections.about", icon: Info },
 ];
 
@@ -329,6 +332,7 @@ function getActiveLocale(language: string | undefined): SupportedLocale {
 interface GeneralSectionProps {
   settings: AppSettings;
   handleLanguageChange: (language: AppLanguage) => void;
+  handleCodexNativeHistoryEnabledChange: (enabled: boolean) => void;
 }
 
 interface LanguageMenuItemProps {
@@ -355,7 +359,11 @@ function LanguageMenuItem({ value, activeLocale, selected, onChange }: LanguageM
   );
 }
 
-function GeneralSection({ settings, handleLanguageChange }: GeneralSectionProps) {
+function GeneralSection({
+  settings,
+  handleLanguageChange,
+  handleCodexNativeHistoryEnabledChange,
+}: GeneralSectionProps) {
   const { t, i18n } = useTranslation();
   const activeLocale = getActiveLocale(i18n.language);
   const selectedLanguageOption = LANGUAGE_OPTIONS.find(
@@ -391,6 +399,17 @@ function GeneralSection({ settings, handleLanguageChange }: GeneralSectionProps)
               ))}
             </DropdownMenuContent>
           </DropdownMenu>
+        </SettingsRow>
+        <SettingsRow
+          label={t("settings.general.codexNativeHistory.label")}
+          hint={t("settings.general.codexNativeHistory.description")}
+        >
+          <Switch
+            value={settings.codexNativeHistoryEnabled}
+            onValueChange={handleCodexNativeHistoryEnabledChange}
+            accessibilityLabel={t("settings.general.codexNativeHistory.accessibilityLabel")}
+            testID="settings-codex-native-history-switch"
+          />
         </SettingsRow>
         {isNative ? null : <ShowSetupAgainRow />}
         <PluginExecutionBypassRow />
@@ -1574,6 +1593,13 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
     [settings.language, updateSettings],
   );
 
+  const handleCodexNativeHistoryEnabledChange = useCallback(
+    (codexNativeHistoryEnabled: boolean) => {
+      void updateSettings({ codexNativeHistoryEnabled });
+    },
+    [updateSettings],
+  );
+
   const handlePlaybackTest = useCallback(async () => {
     if (!voiceAudioEngine || isPlaybackTestRunning) {
       return;
@@ -1845,7 +1871,11 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
         case "general":
           return (
             <>
-              <GeneralSection settings={settings} handleLanguageChange={handleLanguageChange} />
+              <GeneralSection
+                settings={settings}
+                handleLanguageChange={handleLanguageChange}
+                handleCodexNativeHistoryEnabledChange={handleCodexNativeHistoryEnabledChange}
+              />
               {isDesktopApp ? <IntegrationsSection /> : null}
             </>
           );
@@ -1876,6 +1906,8 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
               {isDesktopApp ? <DesktopPermissionsSection /> : null}
             </>
           );
+        case "release-notes":
+          return <ReleaseNotesPage />;
         case "about":
           return (
             <AboutSection

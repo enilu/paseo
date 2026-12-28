@@ -430,6 +430,20 @@ export const ja: TranslationResources = {
       unarchive: "アーカイブ解除",
       unarchiving: "アーカイブ解除中...",
     },
+    share: {
+      hostAddressRequired: "共有リンクを作成するには、このホストの直接接続アドレスを設定してください。",
+      action: "セッションを共有",
+      title: "セッションを共有しますか？",
+      warning: "暗号化リンクにはプロンプト、推論、Shell 以外のツール出力が含まれます。リンクを持つ人は 7 日間このスナップショットを閲覧できます。",
+      confirm: "共有リンクを作成",
+      creating: "暗号化共有リンクを作成中…",
+      copyFailed: "共有リンクをコピーできませんでした。もう一度お試しください。",
+      copied: "共有リンクをコピーしました",
+      failed: "共有リンクを作成できませんでした。もう一度お試しください。",
+      allowCollaboration: "リンクからこのセッションを続けることを許可",
+      collaborationWarning: "リンクを持つ人は、あなたのツールと権限で 7 日間このエージェントにメッセージを送れます。ホストはオンラインにしておく必要があります。",
+    },
+  
   },
   archivedAgents: {
     title: "アーカイブ済みのエージェント",
@@ -1362,6 +1376,14 @@ export const ja: TranslationResources = {
         generic: "このホストで {{brand}} をセットアップすると、その機能を使えます。",
       },
     },
+    access: {
+      description: "Enter the access code to view or continue this workspace.",
+      placeholder: "Access code",
+      unlock: "Unlock",
+      unlocking: "Unlocking...",
+      incorrectCode: "Incorrect access code",
+    },
+  
   },
   workspaceLabels: {
     title: "ラベル",
@@ -1693,6 +1715,8 @@ export const ja: TranslationResources = {
         "{{branch}} は {{path}} でチェックアウト済みです。既存のワークツリーでそのワークツリーを選ぶか、そこから新しいブランチを作成してください。",
       noProjectUnsupported:
         "プロジェクトなしでワークスペースを始めるには、ホストを更新してください。",
+      accessCodeRequired: "Enter an access code",
+    
     },
     tooltips: {
       project: "Choose the project",
@@ -1742,6 +1766,12 @@ export const ja: TranslationResources = {
       promptPlaceholder: "Prompt {{name}}",
       commandPlaceholder: "Run a command, or leave empty for a blank terminal",
     },
+    accessCode: {
+      label: "Protect this workspace",
+      hint: "Others can see its title, but need the access code to open it.",
+      placeholder: "Access code",
+    },
+  
   },
   desktop: {
     windowControls: {
@@ -2730,6 +2760,8 @@ export const ja: TranslationResources = {
         unableToConnect:
           "接続できません。アドレス、ポート、およびこのホストに到達できるかを確認してください。",
         details: "詳細: {{detail}}",
+        passwordRequired: "daemon のパスワードを入力してください",
+      
       },
     },
     remoteSsh: {
@@ -3169,6 +3201,8 @@ export const ja: TranslationResources = {
       permissions: "権限",
       diagnostics: "診断",
       about: "アプリ情報",
+      releaseNotes: en.settings.sections.releaseNotes,
+    
     },
     clientHosts: {
       title: "保存済みホスト",
@@ -3504,6 +3538,8 @@ export const ja: TranslationResources = {
           zhCN: "簡体字中国語",
         },
       },
+      codexNativeHistory: en.settings.general.codexNativeHistory,
+    
     },
     diagnostics: {
       title: "診断",
@@ -3672,6 +3708,27 @@ export const ja: TranslationResources = {
           "コンテンツの文字組み、構文ハイライトテーマ、コードフォントのライブプレビュー",
         previewContent: "コンテンツとコードのプレビュー",
       },
+      background: {
+        title: "カスタム背景",
+        configured: "背景画像が有効です",
+        notConfigured: "背景画像が設定されていません",
+        description: "20 MB以下のPNG、JPEG、WebPに対応しています。画像はこの端末内にのみ保存されます。",
+        choose: "画像を選択",
+        replace: "画像を変更",
+        remove: "削除",
+        opacity: "背景の不透明度",
+        opacityHint: "インターフェースの背後に表示する画像の強さ（20～100%）",
+        blur: "背景のぼかし",
+        blurHint: "インターフェースの背後にある画像をぼかします（0～20 px）",
+        errorTitle: "カスタム背景",
+        errors: {
+          "unsupported-type": "PNG、JPEG、WebP画像を選択してください。",
+          "too-large": "20 MB未満の画像を選択してください。",
+          saveFailed: "背景画像を保存できませんでした。",
+          removeFailed: "背景画像を削除できませんでした。",
+        },
+      },
+    
     },
     shortcuts: {
       dialogTitle: "ショートカット",
@@ -4415,6 +4472,8 @@ export const ja: TranslationResources = {
       discardMessage: "このプロジェクトに未保存の変更があります。",
       discardConfirm: "破棄",
     },
+    releaseNotes: en.settings.releaseNotes,
+  
   },
   externalProtocolPrompt: {
     title: "外部リンクを開く",

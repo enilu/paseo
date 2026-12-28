@@ -9,6 +9,14 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { DesktopSettings } from "@/desktop/settings/desktop-settings";
 import type { AppLanguage } from "@/i18n/locales";
 import type { SidebarNavPreference } from "@/sidebar-nav";
+import type { AttachmentMetadata } from "@/attachments/types";
+import {
+  DEFAULT_BACKGROUND_BLUR,
+  DEFAULT_BACKGROUND_OPACITY,
+  parseBackgroundBlur,
+  parseBackgroundOpacity,
+  parseCustomBackgroundAttachment,
+} from "@/custom-background/model";
 import {
   DEFAULT_USAGE_PREFERENCES,
   UsagePreferencesSchema,
@@ -102,7 +110,11 @@ export interface AppSettings {
   pluginThemeId: string | null;
   /** The last applied contributed theme, painted until its host's plugins load. */
   pluginThemeSnapshot: PluginThemeSnapshot | null;
+  customBackground: AttachmentMetadata | null;
+  backgroundOpacity: number;
+  backgroundBlur: number;
   language: AppLanguage;
+  codexNativeHistoryEnabled: boolean;
   sendBehavior: SendBehavior;
   serviceUrlBehavior: ServiceUrlBehavior;
   terminalScrollbackLines: number;
@@ -168,7 +180,11 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   theme: DEFAULT_THEME_PREFERENCE,
   pluginThemeId: null,
   pluginThemeSnapshot: null,
+  customBackground: null,
+  backgroundOpacity: DEFAULT_BACKGROUND_OPACITY,
+  backgroundBlur: DEFAULT_BACKGROUND_BLUR,
   language: "system",
+  codexNativeHistoryEnabled: false,
   sendBehavior: "steer",
   serviceUrlBehavior: "ask",
   terminalScrollbackLines: DEFAULT_TERMINAL_SCROLLBACK_LINES,
@@ -252,9 +268,22 @@ const StoredAppSettingsSchema = z
     theme: ThemePreferenceSchema.catch(EXISTING_INSTALL_THEME),
     pluginThemeId: z.string().nullable().catch(null),
     pluginThemeSnapshot: pluginThemeSnapshotSchema.nullable().catch(null),
+    customBackground: z
+      .unknown()
+      .transform((value) => parseCustomBackgroundAttachment(value))
+      .catch(null),
+    backgroundOpacity: z
+      .unknown()
+      .transform((value) => parseBackgroundOpacity(value) ?? DEFAULT_BACKGROUND_OPACITY)
+      .catch(DEFAULT_BACKGROUND_OPACITY),
+    backgroundBlur: z
+      .unknown()
+      .transform((value) => parseBackgroundBlur(value) ?? DEFAULT_BACKGROUND_BLUR)
+      .catch(DEFAULT_BACKGROUND_BLUR),
     language: z
       .enum(["system", "ar", "en", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh-CN"])
       .catch("system"),
+    codexNativeHistoryEnabled: z.boolean().catch(false),
     sendBehavior: z.enum(["interrupt", "steer", "queue"]).catch("steer"),
     serviceUrlBehavior: z.enum(["ask", "in-app", "external"]).catch("ask"),
     terminalScrollbackLines: clampedNumber(

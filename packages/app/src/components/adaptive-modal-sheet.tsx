@@ -302,19 +302,25 @@ const styles = StyleSheet.create((theme) => ({
   },
 }));
 
-/** The compact sheet's surface: Gorhom's `backgroundComponent` for every bottom sheet. */
-export function SheetBackground({ style }: BottomSheetBackgroundProps) {
+function resolveOpaqueSurfaceColor(opaqueSurface: boolean, opaqueColor: string) {
+  return opaqueSurface ? opaqueColor : undefined;
+}
+
+export function SheetBackground({
+  style,
+  backgroundColor,
+}: BottomSheetBackgroundProps & { backgroundColor?: string }) {
   const { theme } = useUnistyles();
   const combinedStyle = useMemo(
     () => [
       style,
       {
-        backgroundColor: theme.colors.surface0,
+        backgroundColor: backgroundColor ?? theme.colors.surface0,
         borderTopLeftRadius: theme.borderRadius["2xl"],
         borderTopRightRadius: theme.borderRadius["2xl"],
       },
     ],
-    [style, theme.colors.surface0, theme.borderRadius],
+    [backgroundColor, style, theme.colors.surface0, theme.borderRadius],
   );
   return <Animated.View pointerEvents="none" style={combinedStyle} />;
 }
@@ -693,6 +699,8 @@ interface AdaptiveModalSheetBaseProps {
   contentStyle?: StyleProp<ViewStyle>;
   /** Re-establishes caller-owned contexts inside the native or compact sheet portal. */
   contextBridge?: ContextBridge | null;
+  /** Keep the card surface solid when custom background transparency is enabled. */
+  opaqueSurface?: boolean;
   /**
    * Keys the body handles while the sheet is the top overlay, such as list navigation. Return true
    * from `onKeyDown` to claim the key. Escape closes the sheet unless the body lists it and claims it.
@@ -991,6 +999,7 @@ function AdaptiveModalSheetPresentation({
   contextBridge = null,
   keyboard,
   initialFocus,
+  opaqueSurface = false,
 }: AdaptiveModalSheetProps & {
   layout: DialogPresentation;
   dialog: DialogLifetime;
@@ -1049,15 +1058,24 @@ function AdaptiveModalSheetPresentation({
     handleSheetDismiss();
     onSheetDismissed();
   }, [handleSheetDismiss, onSheetDismissed]);
+  const { theme } = useUnistyles();
+  const surfaceColor = resolveOpaqueSurfaceColor(opaqueSurface, theme.colors.popover);
+  const renderSheetBackground = useCallback(
+    (props: BottomSheetBackgroundProps) => (
+      <SheetBackground {...props} backgroundColor={surfaceColor} />
+    ),
+    [surfaceColor],
+  );
 
   const hasFixedDesktopHeight = isFixedDesktopHeight(desktopHeight);
   const desktopCardStyle = useMemo(
     () => [
       styles.desktopCard,
+      surfaceColor != null && { backgroundColor: surfaceColor },
       hasFixedDesktopHeight && { height: desktopHeight },
       desktopMaxWidth != null && { maxWidth: desktopMaxWidth },
     ],
-    [desktopMaxWidth, desktopHeight, hasFixedDesktopHeight],
+    [desktopMaxWidth, desktopHeight, hasFixedDesktopHeight, surfaceColor],
   );
   const desktopOverlayStyle = useMemo(
     () => [styles.desktopOverlay, host === "portal" && { zIndex: modalLayer }],
@@ -1119,7 +1137,7 @@ function AdaptiveModalSheetPresentation({
         enablePanDownToClose={autoDismissible}
         backdropDismissible={autoDismissible}
         onBackdropPress={onBackdropPress}
-        backgroundComponent={SheetBackground}
+        backgroundComponent={renderSheetBackground}
         handleComponent={SheetHandle}
         keyboardBehavior={getCompactSheetKeyboardBehavior(resolvedSnapPoints)}
         keyboardBlurBehavior="restore"

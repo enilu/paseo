@@ -33,6 +33,7 @@ import { DEFAULT_MONO_FONT_STACK, DEFAULT_UI_FONT_STACK } from "@/styles/theme";
 import { isNative } from "@/constants/platform";
 import { settingsStyles } from "@/styles/settings";
 import { AppearancePreview } from "./appearance-preview";
+import { CustomBackgroundSection } from "./custom-background-section";
 
 // Platform default stacks can be the bare native tokens ("normal"/"monospace");
 // those read as a bug, so show a human label in the placeholder instead.
@@ -396,6 +397,7 @@ export function AppearanceSection() {
           <ThemePicker />
         </View>
       </SettingsSection>
+      <CustomBackgroundSection />
       <SettingsSection title={t("settings.appearance.fonts.title")}>
         <SettingsCard>
           {showInterfaceFontFamilyRow ? (

@@ -3,6 +3,11 @@ import invariant from "tiny-invariant";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
 import { traceInstant } from "@/performance/native-trace";
 import { WorkspaceGate } from "@/screens/workspace/gate";
+import { ProjectAccessGate } from "@/screens/workspace/project-access-gate";
+import { WorkspaceAccessGate } from "@/screens/workspace/workspace-access-gate";
+import { useProject, useWorkspace } from "@/stores/session-store-hooks";
+import { useIsProjectUnlocked } from "@/stores/project-access-store";
+import { useIsWorkspaceUnlocked } from "@/stores/workspace-access-store";
 import { useWorkspaceMarkdownPathOpener } from "@/screens/workspace/markdown-links";
 import { WorkspaceShell } from "@/screens/workspace/shell";
 import { WorkspaceSync } from "@/screens/workspace/sync";
@@ -32,11 +37,36 @@ export const WorkspaceScreen = memo(function WorkspaceScreen({
   // panels before any of them renders. A reader importing the registration instead would import
   // every panel, and the panels render readers.
   ensurePanelsRegistered();
+  const workspaceRecord = useWorkspace(workspace.serverId, workspace.workspaceId);
+  const projectRecord = useProject(workspace.serverId, workspaceRecord?.projectId ?? null);
+  const isProjectUnlocked = useIsProjectUnlocked(
+    workspace.serverId,
+    projectRecord?.projectId ?? "",
+  );
+  const isWorkspaceUnlocked = useIsWorkspaceUnlocked(workspace.serverId, workspace.workspaceId);
   useEffect(() => {
     const { serverId, workspaceId } = workspace;
     traceInstant("paseo.workspace.mount", { serverId, workspaceId });
     return () => traceInstant("paseo.workspace.unmount", { serverId, workspaceId });
   }, [workspace]);
+  if (projectRecord?.locked && !isProjectUnlocked) {
+    return (
+      <ProjectAccessGate
+        serverId={workspace.serverId}
+        projectId={projectRecord.projectId}
+        projectName={projectRecord.projectCustomName ?? projectRecord.projectDisplayName}
+      />
+    );
+  }
+  if (workspaceRecord?.locked && !isWorkspaceUnlocked) {
+    return (
+      <WorkspaceAccessGate
+        serverId={workspace.serverId}
+        workspaceId={workspace.workspaceId}
+        workspaceName={workspaceRecord.name}
+      />
+    );
+  }
   return (
     <WorkspaceProvider workspace={workspace}>
       <WorkspaceScreenModelProvider model={model}>

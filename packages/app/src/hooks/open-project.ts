@@ -43,7 +43,10 @@ export interface OpenProjectDirectlyInput {
   projectPath: string;
   isConnected: boolean;
   canAddProject: boolean;
-  client: Pick<DaemonClient, "addProject"> | null;
+  accessCode?: string;
+  client:
+    | (Pick<DaemonClient, "addProject"> & Partial<Pick<DaemonClient, "addProtectedProject">>)
+    | null;
   upsertProject: (serverId: string, project: ProjectDescriptor) => void;
   setHasHydratedWorkspaces: (serverId: string, hydrated: boolean) => void;
 }
@@ -74,6 +77,7 @@ export interface CloneGithubProjectDirectlyInput extends ProjectRegistrationCall
   repo: string;
   targetDirectory: string;
   cloneProtocol?: ProjectGithubCloneProtocol;
+  accessCode?: string;
   client: Pick<DaemonClient, "cloneGithubProject"> | null;
 }
 
@@ -94,9 +98,25 @@ export async function openProjectDirectly(
     };
   }
 
+  if (input.accessCode && !input.client.addProtectedProject) {
+    return {
+      ok: false,
+      errorCode: null,
+      error: "Update the host to protect projects with an access code.",
+    };
+  }
+
   let project: WorkspaceProjectDescriptorPayload;
   try {
-    ({ project } = await input.client.addProject(trimmedPath));
+    if (input.accessCode) {
+      const payload = await input.client.addProtectedProject!(trimmedPath, input.accessCode);
+      if (payload.error || !payload.project) {
+        return { ok: false, errorCode: payload.errorCode ?? null, error: payload.error };
+      }
+      project = payload.project;
+    } else {
+      ({ project } = await input.client.addProject(trimmedPath));
+    }
   } catch (error) {
     if (!(error instanceof ProjectAddError)) throw error;
     return { ok: false, errorCode: error.errorCode, error: error.reason };
@@ -133,6 +153,7 @@ export async function cloneGithubProjectDirectly(
     repo: trimmedRepo,
     targetDirectory: trimmedTargetDirectory,
     ...(input.cloneProtocol ? { cloneProtocol: input.cloneProtocol } : {}),
+    ...(input.accessCode ? { accessCode: input.accessCode } : {}),
   });
   if (payload.error || !payload.project) {
     return { ok: false, errorCode: null, error: payload.error };

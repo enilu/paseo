@@ -28,6 +28,9 @@ import {
   THEME_TO_UNISTYLES,
 } from "@/styles/theme";
 import { applyAppearance } from "./apply";
+import { CustomBackgroundProvider } from "@/custom-background/context";
+import { syncCustomBackgroundGarbageCollectionRetention } from "@/custom-background/service";
+import { useCustomBackgroundUrl } from "@/custom-background/use-custom-background-url";
 import { AppearanceSystemBars } from "./system-bars";
 
 interface ContributedThemes {
@@ -66,6 +69,7 @@ function applyTheme({ preference, contributedTheme }: ApplyThemeInput): void {
 
 export function AppearanceProvider({ children }: { children: ReactNode }) {
   const { settings, updateSettings, isLoading } = useAppSettings();
+  const customBackgroundUrl = useCustomBackgroundUrl(settings.customBackground);
   const [hasAppliedAppearance, setHasAppliedAppearance] = useState(false);
   const usesPluginTheme = settings.theme === PLUGIN_THEME_PREFERENCE;
   const storedSnapshot = usesPluginTheme ? settings.pluginThemeSnapshot : null;
@@ -115,6 +119,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
   const contentMaxWidth = resolveContentMaxWidth(settings);
   useEffect(() => {
     if (isLoading) return;
+    syncCustomBackgroundGarbageCollectionRetention(settings.customBackground !== null);
     applyTheme({ preference: settings.theme, contributedTheme: selected });
     applyAppearance({
       uiFontFamily: settings.uiFontFamily,
@@ -124,6 +129,8 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
       codeFontSize: settings.codeFontSize,
       contentMaxWidth,
       syntaxTheme: settings.syntaxTheme,
+      customBackgroundEnabled: customBackgroundUrl !== null,
+      backgroundOpacity: settings.backgroundOpacity,
     });
     setHasAppliedAppearance(true);
   }, [
@@ -137,6 +144,9 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     settings.codeFontSize,
     contentMaxWidth,
     settings.syntaxTheme,
+    settings.customBackground,
+    settings.backgroundOpacity,
+    customBackgroundUrl,
   ]);
 
   const select = useCallback(
@@ -158,8 +168,10 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
 
   return (
     <ContributedThemesContext.Provider value={value}>
-      <AppearanceSystemBars />
-      {children}
+      <CustomBackgroundProvider url={customBackgroundUrl} attachment={settings.customBackground}>
+        <AppearanceSystemBars />
+        {children}
+      </CustomBackgroundProvider>
     </ContributedThemesContext.Provider>
   );
 }

@@ -131,6 +131,7 @@ export interface WorkspaceDescriptor {
   createdAt: Date | null;
   lastUserMessageAt: Date | null;
   id: string;
+  activityAt?: Date | null;
   /** Null when the workspace belongs to no project. */
   projectId: string | null;
   projectDisplayName: string | null;
@@ -148,6 +149,7 @@ export interface WorkspaceDescriptor {
   branch?: string | null;
   pinnedAt?: string | null;
   labels?: string[];
+  locked?: boolean;
   metadata?: Record<string, JsonValue>;
   status: WorkspaceDescriptorPayload["status"];
   statusEnteredAt: Date | null;
@@ -197,6 +199,7 @@ export function normalizeWorkspaceDescriptor(
     createdAt: parseOptionalIsoDate(payload.createdAt),
     lastUserMessageAt: parseOptionalIsoDate(payload.lastUserMessageAt),
     id: normalizeWorkspaceOpaqueId(payload.id) ?? payload.id,
+    activityAt: parseOptionalIsoDate(payload.activityAt),
     projectId: payload.projectId,
     projectDisplayName: payload.projectDisplayName,
     projectCustomName: payload.projectCustomName ?? null,
@@ -219,6 +222,7 @@ export function normalizeWorkspaceDescriptor(
     pinnedAt: payload.pinnedAt ?? null,
     // COMPAT(workspaceLabels): old daemons omit assignments.
     labels: payload.labels ?? [],
+    locked: payload.locked === true,
     metadata: payload.metadata ?? {},
     status: payload.status,
     statusEnteredAt: parseOptionalIsoDate(payload.statusEnteredAt),
@@ -244,6 +248,7 @@ export interface ProjectDescriptor {
   projectIconRevision?: string;
   projectRootPath: string;
   projectKind: WorkspaceProjectDescriptorPayload["projectKind"];
+  locked?: boolean;
 }
 
 export function normalizeProjectDescriptor(
@@ -258,6 +263,7 @@ export function normalizeProjectDescriptor(
     projectIconRevision: payload.projectIconRevision,
     projectRootPath: payload.projectRootPath,
     projectKind: payload.projectKind,
+    locked: payload.locked,
   };
 }
 

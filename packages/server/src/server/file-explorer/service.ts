@@ -148,6 +148,7 @@ const IMAGE_MIME_TYPES: Record<string, string> = {
 interface ScopedPathParams {
   root: string;
   relativePath?: string;
+  allowLinkedTargetOutsideWorkspace?: boolean;
   /** The realpath of `root`, when this request has already resolved it. */
   canonicalRoot?: string;
   /** Resolves a path below the root. */
@@ -173,7 +174,11 @@ export async function listDirectoryEntries({
   relativePath = ".",
   entryFileSystem = fs,
 }: ListDirectoryParams): Promise<FileExplorerDirectory> {
-  const directoryPath = await resolveScopedPath({ root, relativePath });
+  const directoryPath = await resolveScopedPath({
+    root,
+    relativePath,
+    allowLinkedTargetOutsideWorkspace: true,
+  });
   const stats = await fs.stat(directoryPath.resolvedPath);
 
   if (!stats.isDirectory()) {
@@ -269,7 +274,11 @@ export async function readExplorerFileBytes({
   root,
   relativePath,
 }: ReadFileParams): Promise<FileExplorerFileBytes> {
-  const filePath = await resolveScopedPath({ root, relativePath });
+  const filePath = await resolveScopedPath({
+    root,
+    relativePath,
+    allowLinkedTargetOutsideWorkspace: true,
+  });
   const handle = await openFileForRead(filePath.resolvedPath);
 
   try {
@@ -324,7 +333,11 @@ export async function streamExplorerFile(
   { root, relativePath }: ReadFileParams,
   consume: (file: FileExplorerFileStream) => Promise<void>,
 ): Promise<void> {
-  const filePath = await resolveScopedPath({ root, relativePath });
+  const filePath = await resolveScopedPath({
+    root,
+    relativePath,
+    allowLinkedTargetOutsideWorkspace: true,
+  });
   const handle = await openFileForRead(filePath.resolvedPath);
 
   try {
@@ -430,7 +443,11 @@ export async function getExplorerFileVersion({
 }: ReadFileParams): Promise<ExplorerFileVersion> {
   const cwd = expandUserPath(root);
   try {
-    const filePath = await resolveScopedPath({ root, relativePath });
+    const filePath = await resolveScopedPath({
+      root,
+      relativePath,
+      allowLinkedTargetOutsideWorkspace: true,
+    });
     const handle = await openFileForRead(filePath.resolvedPath);
     try {
       const stats = await handle.stat({ bigint: true });
@@ -468,7 +485,13 @@ export async function resolveExplorerFilePath({
   root,
   relativePath,
 }: ReadFileParams): Promise<string> {
-  return (await resolveScopedPath({ root, relativePath })).resolvedPath;
+  return (
+    await resolveScopedPath({
+      root,
+      relativePath,
+      allowLinkedTargetOutsideWorkspace: true,
+    })
+  ).resolvedPath;
 }
 
 export async function writeExplorerFile({
@@ -582,7 +605,11 @@ export async function getDownloadableFileInfo({ root, relativePath }: ReadFilePa
   mimeType: string;
   size: number;
 }> {
-  const filePath = await resolveScopedPath({ root, relativePath });
+  const filePath = await resolveScopedPath({
+    root,
+    relativePath,
+    allowLinkedTargetOutsideWorkspace: true,
+  });
   const handle = await openFileForRead(filePath.resolvedPath);
 
   try {
@@ -844,6 +871,7 @@ async function isCaseOnlyRename(
 async function resolveScopedPath({
   root,
   relativePath = ".",
+  allowLinkedTargetOutsideWorkspace = false,
   canonicalRoot: knownRoot,
   fileSystem = fs,
 }: ScopedPathParams): Promise<ScopedPath> {
@@ -856,7 +884,11 @@ async function resolveScopedPath({
   }
   try {
     const canonicalPath = await fileSystem.realpath(requestedPath);
-    assertWithinWorkspace(canonicalRoot, canonicalPath);
+    // The requested path is always lexically workspace-scoped above. Read-only callers may
+    // additionally follow a link placed inside that scope; mutations retain canonical scoping.
+    if (!allowLinkedTargetOutsideWorkspace) {
+      assertWithinWorkspace(canonicalRoot, canonicalPath);
+    }
     return { canonicalRoot, requestedPath, resolvedPath: canonicalPath };
   } catch (error) {
     if (isMissingEntryError(error)) {
@@ -890,6 +922,7 @@ async function buildEntryPayload({
     root,
     canonicalRoot,
     relativePath: listedPath,
+    allowLinkedTargetOutsideWorkspace: true,
     fileSystem,
   });
   // Follow symlinks for metadata, but keep the requested path in the listing.

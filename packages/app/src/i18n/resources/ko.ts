@@ -428,6 +428,20 @@ export const ko: TranslationResources = {
       unarchive: "보관 해제",
       unarchiving: "보관 해제 중...",
     },
+    share: {
+      hostAddressRequired: "공유 링크를 만들려면 이 호스트의 직접 연결 주소를 설정하세요.",
+      action: "세션 공유",
+      title: "세션을 공유할까요?",
+      warning: "암호화 링크에는 프롬프트, 추론 및 Shell 이외의 도구 출력이 포함됩니다. 링크가 있는 사람은 7일 동안 이 기록을 볼 수 있습니다.",
+      confirm: "공유 링크 만들기",
+      creating: "암호화 공유 링크 만드는 중…",
+      copyFailed: "공유 링크를 복사하지 못했습니다. 다시 시도하세요.",
+      copied: "공유 링크가 복사되었습니다",
+      failed: "공유 링크를 만들 수 없습니다. 다시 시도하세요.",
+      allowCollaboration: "링크를 통한 세션 계속 허용",
+      collaborationWarning: "링크가 있는 사람은 설정된 도구와 권한으로 7일 동안 이 에이전트에 메시지를 보낼 수 있습니다. 호스트가 온라인 상태여야 합니다.",
+    },
+  
   },
   archivedAgents: {
     title: "보관된 에이전트",
@@ -1360,6 +1374,14 @@ export const ko: TranslationResources = {
         generic: "해당 기능을 사용하려면 이 호스트에 {{brand}}를 설정하세요.",
       },
     },
+    access: {
+      description: "Enter the access code to view or continue this workspace.",
+      placeholder: "Access code",
+      unlock: "Unlock",
+      unlocking: "Unlocking...",
+      incorrectCode: "Incorrect access code",
+    },
+  
   },
   workspaceLabels: {
     title: "레이블",
@@ -1690,6 +1712,8 @@ export const ko: TranslationResources = {
       branchInWorktree:
         "{{branch}} 브랜치는 {{path}}에 체크아웃되어 있습니다. 기존 워크트리에서 그 워크트리를 선택하거나, 새 브랜치를 만드세요.",
       noProjectUnsupported: "프로젝트 없이 워크스페이스를 시작하려면 호스트를 업데이트하세요.",
+      accessCodeRequired: "Enter an access code",
+    
     },
     tooltips: {
       project: "프로젝트 선택",
@@ -1739,6 +1763,12 @@ export const ko: TranslationResources = {
       promptPlaceholder: "{{name}}에게 프롬프트 입력",
       commandPlaceholder: "명령을 실행하거나 비워 두어 빈 터미널을 여세요",
     },
+    accessCode: {
+      label: "Protect this workspace",
+      hint: "Others can see its title, but need the access code to open it.",
+      placeholder: "Access code",
+    },
+  
   },
   desktop: {
     windowControls: {
@@ -2724,6 +2754,8 @@ export const ko: TranslationResources = {
         unableToConnect:
           "연결할 수 없습니다. 주소, 포트 및 이 호스트에 연결할 수 있는지 확인하세요.",
         details: "세부 정보: {{detail}}",
+        passwordRequired: "daemon 비밀번호를 입력하세요",
+      
       },
     },
     remoteSsh: {
@@ -3160,6 +3192,8 @@ export const ko: TranslationResources = {
       permissions: "권한",
       diagnostics: "진단",
       about: "정보",
+      releaseNotes: en.settings.sections.releaseNotes,
+    
     },
     clientHosts: {
       title: "저장된 호스트",
@@ -3544,6 +3578,8 @@ export const ko: TranslationResources = {
           zhCN: "简体中文",
         },
       },
+      codexNativeHistory: en.settings.general.codexNativeHistory,
+    
     },
     diagnostics: {
       title: "진단",
@@ -3710,6 +3746,27 @@ export const ko: TranslationResources = {
         previewAccessibility: "콘텐츠 타이포그래피, 구문 테마, 코드 글꼴의 실시간 미리보기",
         previewContent: "콘텐츠 및 코드 미리보기",
       },
+      background: {
+        title: "사용자 지정 배경",
+        configured: "배경 이미지가 활성화됨",
+        notConfigured: "배경 이미지 없음",
+        description: "20MB 이하의 PNG, JPEG 또는 WebP를 지원합니다. 이미지는 이 기기에만 저장됩니다.",
+        choose: "이미지 선택",
+        replace: "이미지 변경",
+        remove: "제거",
+        opacity: "배경 불투명도",
+        opacityHint: "인터페이스 뒤에 표시되는 이미지의 강도(20~100%)",
+        blur: "배경 흐림",
+        blurHint: "인터페이스 뒤의 이미지를 부드럽게 흐립니다(0~20px)",
+        errorTitle: "사용자 지정 배경",
+        errors: {
+          "unsupported-type": "PNG, JPEG 또는 WebP 이미지를 선택하세요.",
+          "too-large": "20MB보다 작은 이미지를 선택하세요.",
+          saveFailed: "배경 이미지를 저장할 수 없습니다.",
+          removeFailed: "배경 이미지를 제거할 수 없습니다.",
+        },
+      },
+    
     },
     shortcuts: {
       dialogTitle: "단축키",
@@ -4452,6 +4509,8 @@ export const ko: TranslationResources = {
       discardMessage: "이 프로젝트에 저장되지 않은 변경 사항이 있습니다.",
       discardConfirm: "버리기",
     },
+    releaseNotes: en.settings.releaseNotes,
+  
   },
   externalProtocolPrompt: {
     title: "외부 링크 열기",

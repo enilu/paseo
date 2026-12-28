@@ -21,6 +21,7 @@ import type { ToggleSidebarWorkspacePin } from "@/hooks/use-sidebar-workspace-pi
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import { resolveProjectCreateHost } from "@/utils/sidebar-project-row-model";
 import { useSidebarModelStores } from "./model-provider";
+import { projectAccessKey, useProjectAccessStore } from "@/stores/project-access-store";
 import { SidebarDragSequence } from "./sidebar-drag-sequence";
 import { SidebarHeader } from "./sidebar-header";
 import { SidebarWorkspaceRow } from "./sidebar-workspace-row";
@@ -250,6 +251,13 @@ function GroupSectionView({
 }) {
   const groupReveal = useSidebarGroupReveal();
   const resolved = useResolvedSectionRows(section.rows);
+  const unlockedProjectKeys = useProjectAccessStore((state) => state.unlockedKeys);
+  const isProjectLocked = Boolean(
+    section.header?.menu?.hosts.some(
+      (host) =>
+        host.locked && !unlockedProjectKeys.has(projectAccessKey(host.serverId, host.projectId)),
+    ),
+  );
 
   let content = null;
   if (resolved.listTestID === null) {
@@ -343,7 +351,7 @@ function GroupSectionView({
           isDragging={isDragging}
         />
       ) : null}
-      {content}
+      {isProjectLocked ? null : content}
     </View>
   );
 }

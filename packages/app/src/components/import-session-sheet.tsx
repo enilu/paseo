@@ -29,6 +29,7 @@ import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useHostProjects } from "@/projects/host-projects";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHosts } from "@/runtime/host-runtime";
+import { useSettings } from "@/hooks/use-settings";
 import {
   aggregateSessionEntries,
   ALL_FILTER_VALUE,
@@ -109,8 +110,19 @@ function buildSessionsQueriesConfig(args: {
   cwd: string | null;
   query: string;
   limit: number;
+  includeExternalCodexHistory: boolean;
 }): HostQueriesInput<SessionsListing>[] {
-  const { queryClient, providersToFetch, visible, client, serverId, cwd, query, limit } = args;
+  const {
+    queryClient,
+    providersToFetch,
+    visible,
+    client,
+    serverId,
+    cwd,
+    query,
+    limit,
+    includeExternalCodexHistory,
+  } = args;
   if (providersToFetch === null) return [];
   const enabled = visible && Boolean(client);
   const previousLimit = previousPageLimit(limit);
@@ -144,6 +156,7 @@ function buildSessionsQueriesConfig(args: {
             providers: [provider],
             limit,
             ...(query ? { query } : {}),
+            includeExternalCodexHistory,
           });
           return { response, requestError: null };
         } catch (error) {
@@ -501,6 +514,7 @@ export function ImportSessionSheet({
   onImported,
 }: ImportSessionSheetProps) {
   const { t } = useTranslation();
+  const codexNativeHistoryEnabled = useSettings((settings) => settings.codexNativeHistoryEnabled);
   const queryClient = useQueryClient();
   const { theme } = useUnistyles();
 
@@ -568,8 +582,19 @@ export function ImportSessionSheet({
         cwd: scopeCwd,
         query,
         limit: pageLimit,
+        includeExternalCodexHistory: codexNativeHistoryEnabled,
       }),
-    [queryClient, providersToFetch, visible, client, serverId, scopeCwd, query, pageLimit],
+    [
+      queryClient,
+      providersToFetch,
+      visible,
+      client,
+      serverId,
+      scopeCwd,
+      query,
+      pageLimit,
+      codexNativeHistoryEnabled,
+    ],
   );
 
   const queries = useHostQueries(queriesConfig);

@@ -1,4 +1,4 @@
-import { Stack } from "expo-router";
+import { Stack, ThemeProvider, useTheme } from "expo-router";
 import {
   isValidElement,
   type ComponentProps,
@@ -19,6 +19,7 @@ type NativeStackNavigationOptions = Exclude<
 interface ThemedStackBaseProps {
   backgroundColor: string;
   children?: ReactNode;
+  navigationBackgroundColor?: string;
   screenOptions?: NativeStackNavigationOptions;
   // Screens whose content is another navigator. That navigator owns its own screens' appearance
   // boundary and leaf CenterSlot pin; wrapping it here would remount it or pin outside its inner
@@ -61,16 +62,29 @@ export function renderThemedStackScreenLayout({
 function ThemedStackBase({
   backgroundColor,
   children,
+  navigationBackgroundColor,
   screenOptions,
   nestedNavigatorScreens,
   screenOwnedAppearance,
 }: ThemedStackBaseProps) {
+  const navigationTheme = useTheme();
+  const resolvedBackgroundColor = navigationBackgroundColor ?? backgroundColor;
   const themedScreenOptions = useMemo<NativeStackNavigationOptions>(
     () => ({
       ...screenOptions,
-      contentStyle: [{ backgroundColor }, screenOptions?.contentStyle],
+      contentStyle: [{ backgroundColor: resolvedBackgroundColor }, screenOptions?.contentStyle],
     }),
-    [backgroundColor, screenOptions],
+    [resolvedBackgroundColor, screenOptions],
+  );
+  const themedNavigationTheme = useMemo(
+    () => ({
+      ...navigationTheme,
+      colors: {
+        ...navigationTheme.colors,
+        background: resolvedBackgroundColor,
+      },
+    }),
+    [navigationTheme, resolvedBackgroundColor],
   );
   // Appearance changes remount each screen's content below the native stack, so the navigator
   // and its screen containers keep their identity. See docs/unistyles.md.
@@ -86,9 +100,11 @@ function ThemedStackBase({
   );
 
   return (
-    <Stack screenOptions={themedScreenOptions} screenLayout={screenLayout}>
-      {children}
-    </Stack>
+    <ThemeProvider value={themedNavigationTheme}>
+      <Stack screenOptions={themedScreenOptions} screenLayout={screenLayout}>
+        {children}
+      </Stack>
+    </ThemeProvider>
   );
 }
 

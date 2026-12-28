@@ -107,6 +107,7 @@ export function ProjectStatusIndicator({
   loading = false,
   archived = false,
   testID,
+  initial,
 }: {
   iconDataUri: string | null;
   displayName: string;
@@ -118,8 +119,10 @@ export function ProjectStatusIndicator({
   /** An archived workspace has no status: no badge, and the icon recedes with the row. */
   archived?: boolean;
   testID?: string;
+  /** Workspace rows use their title's first character instead of the project initial. */
+  initial?: string;
 }) {
-  const placeholderInitial = projectIconInitial(displayName);
+  const placeholderInitial = initial ?? projectIconInitial(displayName);
   // A row that's still starting up and a row that's working are both "busy", and at this size
   // there's no room to draw the difference — so `loading` just resolves to the running bucket
   // and they share one badge.

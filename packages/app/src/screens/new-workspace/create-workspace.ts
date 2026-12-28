@@ -100,6 +100,7 @@ export async function createNewWorkspace(input: {
     workspaces: ReturnType<typeof normalizeWorkspaceDescriptor>[],
   ) => void;
   serverId: string;
+  accessCode?: string;
   messages: { createFailed: string; hostCannotCreateWithNoProject: string; chooseProject: string };
 }): Promise<WorkspaceCreationResult> {
   const client = input.resolveClient();
@@ -123,6 +124,7 @@ export async function createNewWorkspace(input: {
     agent: input.agent,
     source: workspaceSourceFor(placement, input.serverId),
     ...(firstAgentContext ? { firstAgentContext } : {}),
+    ...(input.accessCode ? { accessCode: input.accessCode } : {}),
     ...(Object.keys(input.metadata).length > 0 ? { metadata: { ...input.metadata } } : {}),
   };
   const payload = await client.createWorkspace({

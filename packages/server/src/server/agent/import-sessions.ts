@@ -152,6 +152,7 @@ export async function listImportableProviderSessions(
     providerFilter,
   );
   const importedHandles = importedSessions.handles;
+  const knownPaseoHandles = importedSessions.knownHandles;
   const query = normalizeImportSessionQuery(request.query);
   const listingLimit = query ? IMPORT_SESSION_SEARCH_SCAN_LIMIT : limit + importedSessions.count;
 
@@ -166,6 +167,20 @@ export async function listImportableProviderSessions(
   const candidates: ManagedImportableProviderSession[] = [];
   const matchesRequestCwd = request.cwd ? createRealpathAwarePathMatcher(request.cwd) : null;
   for (const session of listing.sessions) {
+    // New clients explicitly opt out of external Codex history. Paseo-managed
+    // sessions are removed by `importedHandles` below; omitted fields preserve
+    // legacy client behavior during the protocol rollout.
+    const sessionHandleKey = toProviderSessionHandleKey(
+      sessionStoreId(agentManager, session.provider),
+      session.providerHandleId,
+    );
+    if (
+      session.provider === "codex" &&
+      request.includeExternalCodexHistory === false &&
+      !knownPaseoHandles.has(sessionHandleKey)
+    ) {
+      continue;
+    }
     if (input.allowsCwd && !input.allowsCwd(session.cwd)) {
       continue;
     }
@@ -403,11 +418,12 @@ async function collectImportedProviderSessions(
   agentManager: SessionStores & Pick<AgentManager, "listAgents">,
   agentStorage: Pick<AgentStorage, "readImportHoldings">,
   providerFilter: Set<string> | undefined,
-): Promise<{ handles: Set<string>; count: number }> {
+): Promise<{ handles: Set<string>; knownHandles: Set<string>; count: number }> {
   const stores =
     providerFilter &&
     new Set(Array.from(providerFilter, (provider) => sessionStoreId(agentManager, provider)));
   const handles = new Set<string>();
+  const knownHandles = new Set<string>();
   const sessions = new Set<string>();
   // Keep active sessions deduplicated while allowing archived foreground agents
   // to be restored through the import picker. Archived background/internal agents
@@ -415,19 +431,27 @@ async function collectImportedProviderSessions(
   const liveAgents = agentManager.listAgents();
   const stored = await agentStorage.readImportHoldings(liveAgents.map((agent) => agent.id));
 
+  const collectKnown = (provider: string, handle: string) => {
+    const store = sessionStoreId(agentManager, provider);
+    if (stores && !stores.has(store)) return;
+    knownHandles.add(toProviderSessionHandleKey(store, handle));
+  };
+
   const collect = (provider: string, handle: string, isSessionId: boolean) => {
     const store = sessionStoreId(agentManager, provider);
     if (stores && !stores.has(store)) return;
     const key = toProviderSessionHandleKey(store, handle);
     handles.add(key);
+    knownHandles.add(key);
     if (isSessionId) sessions.add(key);
   };
 
   for (const { provider, persistence, id, background, internal } of liveAgents) {
-    if (stored.restorableAgentIds.has(id) && !background && !internal) continue;
     if (!persistence) continue;
+    const restorable = stored.restorableAgentIds.has(id) && !background && !internal;
     for (const { handle, isSessionId } of providerSessionHandles(persistence)) {
-      collect(provider, handle, isSessionId);
+      collectKnown(provider, handle);
+      if (!restorable) collect(provider, handle, isSessionId);
     }
   }
 
@@ -435,7 +459,11 @@ async function collectImportedProviderSessions(
     collect(provider, handle, isSessionId);
   }
 
-  return { handles, count: sessions.size };
+  for (const { provider, handle } of stored.knownSessions ?? []) {
+    collectKnown(provider, handle);
+  }
+
+  return { handles, knownHandles, count: sessions.size };
 }
 
 function toProviderSessionHandleKey(provider: string, providerHandleId: string): string {

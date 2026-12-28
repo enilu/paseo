@@ -1,3 +1,4 @@
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useNativeSplashHold } from "@/native-splash";
 import {
@@ -13,6 +14,7 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { LoadingState } from "@/components/ui/loading-state";
 import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
 import type { TFunction } from "i18next";
+import Share2 from "lucide-react-native/icons/share-2";
 import SquarePen from "lucide-react-native/icons/square-pen";
 import React, {
   memo,
@@ -21,6 +23,7 @@ import React, {
   useEffect,
   useMemo,
   useRef,
+  useState,
   useSyncExternalStore,
 } from "react";
 import { useTranslation } from "react-i18next";
@@ -42,6 +45,14 @@ import { ComposerDock } from "@/composer/dock";
 import { WorkspaceFileDropZone } from "@/attachments/workspace-file-dnd";
 import { FileDropZone } from "@/components/file-drop/file-drop-zone";
 import { useRetainedPanelActive } from "@/components/retained-panel";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { ShareSessionModal } from "@/agent-sharing/share-session-modal";
+import { resolveAgentShareBaseUrl } from "@/agent-sharing/host-url";
+import {
+  FloatingHeaderOverlay,
+  useFloatingHeaderOverlayClearance,
+} from "@/components/floating-header";
+import { useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { RetainedChatContent } from "./retained-chat-content";
 import { Composer } from "@/composer";
 import type { ComposerInputMode } from "@/composer/input-mode";
@@ -1465,6 +1476,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   // composer visible and interactive.
   const dockContent = (
     <View style={styles.contentContainer} pointerEvents="box-none">
+      <AgentShareButton serverId={serverId} agentId={agentId} disabled={isArchivingCurrentAgent} />
       {streamContent}
 
       <ChatHistoryStatus
@@ -2440,14 +2452,93 @@ const animatedStaticStyles = RNStyleSheet.create({
   },
 });
 
+const ThemedShare2 = withUnistyles(Share2);
+
+function AgentShareButton({
+  serverId,
+  agentId,
+  disabled,
+}: {
+  serverId: string;
+  agentId: string;
+  disabled: boolean;
+}) {
+  const { t } = useTranslation();
+  const client = useHostRuntimeClient(serverId);
+  const runtime = useHostRuntimeSnapshot(serverId);
+  const hosts = useHosts();
+  const shareBaseUrl = resolveAgentShareBaseUrl(
+    hosts.find((host) => host.serverId === serverId),
+    runtime?.activeConnectionId ?? null,
+  );
+  const headerClearance = useFloatingHeaderOverlayClearance();
+  const [isOpen, setIsOpen] = useState(false);
+  const closeShare = useCallback(() => setIsOpen(false), []);
+  const share = useCallback(() => setIsOpen(true), []);
+
+  const buttonStyle = useCallback(
+    ({ hovered, pressed }: { hovered?: boolean; pressed?: boolean }) => [
+      styles.shareButton(headerClearance),
+      (hovered || pressed) && styles.shareButtonActive,
+    ],
+    [headerClearance],
+  );
+
+  return (
+    <>
+      <FloatingHeaderOverlay>
+        <Tooltip delayDuration={400} enabledOnDesktop enabledOnMobile={false}>
+          <TooltipTrigger asChild>
+            <PressHighlight
+              testID="agent-share-button"
+              hitSlop={isNative ? 8 : undefined}
+              accessibilityRole="button"
+              accessibilityLabel={t("agentPanel.share.action")}
+              disabled={disabled || !client}
+              onPress={share}
+              style={buttonStyle}
+            >
+              <ThemedShare2 size={16} uniProps={foregroundMutedColorMapping} />
+            </PressHighlight>
+          </TooltipTrigger>
+          <TooltipContent side="left">{t("agentPanel.share.action")}</TooltipContent>
+        </Tooltip>
+      </FloatingHeaderOverlay>
+      {isOpen && client ? (
+        <ShareSessionModal
+          agentId={agentId}
+          client={client}
+          shareBaseUrl={shareBaseUrl}
+          onClose={closeShare}
+        />
+      ) : null}
+    </>
+  );
+}
+
 const styles = StyleSheet.create((theme) => ({
   root: {
     flex: 1,
-    backgroundColor: theme.colors.surface0,
   },
   container: {
     flex: 1,
+  },
+  shareButton: (headerClearance: number) => ({
+    position: "absolute",
+    top: headerClearance + theme.spacing[3],
+    right: theme.spacing[3],
+    width: 32,
+    height: 32,
+    borderRadius: theme.borderRadius.md,
+    alignItems: "center",
+    justifyContent: "center",
     backgroundColor: theme.colors.surface0,
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.border,
+    zIndex: 20,
+  }),
+  shareButtonActive: {
+    backgroundColor: theme.colors.surface2,
   },
   contentContainer: {
     flex: 1,

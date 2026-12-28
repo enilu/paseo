@@ -394,11 +394,31 @@ import {
 import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
 import {
   SessionAuthorization,
+  type AgentShareScope,
   type DaemonPermission,
   type ScopedLocationTarget,
   type SessionScope,
   type WorkspaceScopeTarget,
 } from "./authorization/index.js";
+import { parseConnectionOfferFromUrl } from "@getpaseo/protocol/connection-offer";
+import { sanitizeAgentShareEntries } from "@getpaseo/protocol/agent-share";
+import {
+  hashProjectAccessCode,
+  hashWorkspaceAccessCode,
+  verifyProjectAccessCode,
+  verifyWorkspaceAccessCode,
+} from "./workspace-access.js";
+import type { AgentShareAccessStore } from "./agent-share-access.js";
+import { prepareSharedQuestionResponse } from "./agent-share-questions.js";
+import { generateLocalPairingOffer } from "./pairing-offer.js";
+import {
+  WorkspaceAccessAuthorization,
+  WorkspaceAccessDeniedError,
+} from "./authorization/workspace-access.js";
+import {
+  ProjectAccessAuthorization,
+  ProjectAccessDeniedError,
+} from "./authorization/project-access.js";
 import {
   allowsCreationSnapshot,
   checkInboundScope,
@@ -659,6 +679,7 @@ export interface SessionOptions {
   pluginId?: string;
   permissions: readonly DaemonPermission[];
   scope?: SessionScope;
+  agentShareScope?: AgentShareScope;
   appVersion?: string | null;
   clientCapabilities?: Record<string, unknown> | null;
   onMessage: (msg: SessionOutboundMessage) => void;
@@ -682,6 +703,7 @@ export interface SessionOptions {
   agentManager: AgentManager;
   agentProjector?: Pick<AgentProjector, "projectStored">;
   agentStorage: AgentStorage;
+  agentShareAccessStore?: Pick<AgentShareAccessStore, "create">;
   messageReceipts: Pick<MessageReceipts, "send" | "accept">;
   agentMessages: AgentMessageDelivery;
   agentQueue?: AgentQueueBackend;
@@ -1056,8 +1078,12 @@ export class Session {
 
   private agentManager: AgentManager;
   private readonly agentStorage: AgentStorage;
+  private readonly agentShareAccessStore: Pick<AgentShareAccessStore, "create"> | undefined;
+  private readonly daemonRuntimeConfig: DaemonRuntimeConfig | undefined;
   private readonly projectRegistry: ProjectRegistry;
   private readonly workspaceRegistry: WorkspaceRegistry;
+  private readonly workspaceAccessAuthorization: WorkspaceAccessAuthorization;
+  private readonly projectAccessAuthorization: ProjectAccessAuthorization;
   private readonly agentDirectory: AgentDirectory;
   private readonly directorySync: DirectorySyncService;
   private readonly filesystem: SessionFileSystem;
@@ -1219,7 +1245,11 @@ export class Session {
     this.createNetworkTunnelTicket = createNetworkTunnelTicket;
     this.clientId = clientId;
     this.pluginId = options.pluginId;
-    this.authorization = new SessionAuthorization(permissions, options.scope);
+    this.authorization = new SessionAuthorization(
+      permissions,
+      options.scope,
+      options.agentShareScope ?? null,
+    );
     this.scopeResolver = this.createScopeResolver();
     this.accessService = options.accessService;
     this.getAccessCallerContext = options.getAccessCallerContext;
@@ -1304,8 +1334,29 @@ export class Session {
     });
     this.agentManager = agentManager;
     this.agentStorage = agentStorage;
+    this.agentShareAccessStore = options.agentShareAccessStore;
+    this.daemonRuntimeConfig = daemonRuntimeConfig;
     this.projectRegistry = projectRegistry;
     this.workspaceRegistry = workspaceRegistry;
+    this.workspaceAccessAuthorization = new WorkspaceAccessAuthorization({
+      getWorkspace: (workspaceId) => this.workspaceRegistry.get(workspaceId),
+      getAgentWorkspaceId: async (agentId) => {
+        const live = this.agentManager.getAgent(agentId);
+        const agent = live ?? (await this.agentStorage.get(agentId));
+        return agent?.workspaceId ?? null;
+      },
+      verifyAccessCode: verifyWorkspaceAccessCode,
+    });
+    this.projectAccessAuthorization = new ProjectAccessAuthorization({
+      getProject: (projectId) => this.projectRegistry.get(projectId),
+      getWorkspace: (workspaceId) => this.workspaceRegistry.get(workspaceId),
+      getAgentWorkspaceId: async (agentId) => {
+        const live = this.agentManager.getAgent(agentId);
+        const agent = live ?? (await this.agentStorage.get(agentId));
+        return agent?.workspaceId ?? null;
+      },
+      verifyAccessCode: verifyProjectAccessCode,
+    });
     this.directorySync = resolveDirectorySync(directorySync);
     this.workspaceLabelService = resolveWorkspaceLabelService(workspaceLabelService);
     this.filesystem = filesystem ?? nodeSessionFileSystem;
@@ -1952,7 +2003,11 @@ export class Session {
     msg: Extract<SessionInboundMessage, { type: "agent.timeline.set_subscription.request" }>,
     source?: object,
   ): Promise<void> {
-    const agentIds = [...new Set(msg.agentIds)].sort();
+    const projectAuthorizedAgentIds =
+      await this.projectAccessAuthorization.filterAuthorizedAgentIds(msg.agentIds);
+    const authorizedAgentIds =
+      await this.workspaceAccessAuthorization.filterAuthorizedAgentIds(projectAuthorizedAgentIds);
+    const agentIds = [...new Set(authorizedAgentIds)].sort();
     // Attach before comparing: a row appended after the answer reaches this owner live.
     const { owner, sentAgentIds } = this.subscribeAgentTimelines(agentIds);
     const freshness = msg.cursors
@@ -3214,6 +3269,32 @@ export class Session {
         }
       }
       try {
+        const projectAuthorization = this.projectAccessAuthorization.authorizeInbound(msg);
+        if (projectAuthorization) await projectAuthorization;
+        const workspaceAuthorization = this.workspaceAccessAuthorization.authorizeInbound(msg);
+        if (workspaceAuthorization) await workspaceAuthorization;
+      } catch (error) {
+        if (
+          !(error instanceof WorkspaceAccessDeniedError) &&
+          !(error instanceof ProjectAccessDeniedError)
+        ) {
+          throw error;
+        }
+        const requestId = sessionRequestId(msg);
+        if (requestId) {
+          this.emit({
+            type: "rpc_error",
+            payload: {
+              requestId,
+              requestType: msg.type,
+              error: error.message,
+              code: error.code,
+            },
+          });
+        }
+        return;
+      }
+      try {
         if (isAuthenticationRequest(msg)) await this.authenticationSession.handle(msg, source);
         else await this.dispatchInboundMessage(msg, source);
       } catch (error) {
@@ -4211,6 +4292,8 @@ export class Session {
     switch (msg.type) {
       case "agent.detach.request":
         return this.handleDetachAgentRequest(msg.agentId, msg.requestId);
+      case "agent.share.create.request":
+        return this.handleAgentShareCreateRequest(msg);
       default:
         return undefined;
     }
@@ -4558,6 +4641,8 @@ export class Session {
         return this.handleOpenProjectRequest(msg);
       case "project.add.request":
         return this.handleProjectAddRequest(msg);
+      case "project.unlock.request":
+        return this.handleProjectUnlockRequest(msg.projectId, msg.accessCode, msg.requestId);
       case "project.create_directory.request":
         return this.handleProjectCreateDirectoryRequest(msg);
       case "workspace.github.search_repositories.request":
@@ -4643,6 +4728,8 @@ export class Session {
 
   private dispatchWorkspaceStateMessage(msg: SessionInboundMessage): Promise<void> | undefined {
     switch (msg.type) {
+      case "workspace.unlock.request":
+        return this.handleWorkspaceUnlockRequest(msg.workspaceId, msg.accessCode, msg.requestId);
       case "workspace.recovery.inspect.request":
         return this.handleWorkspaceRecoveryInspectRequest(msg);
       case "workspace.archive.inspect.request":
@@ -7227,6 +7314,12 @@ export class Session {
     response: AgentPermissionResponse,
   ): Promise<void> {
     try {
+      if (this.authorization.isAgentShareSession()) {
+        const request = this.agentManager
+          .getPendingPermissions(agentId)
+          .find((pending) => pending.id === requestId);
+        response = prepareSharedQuestionResponse(request, response);
+      }
       await respondToAgentPermission({
         agentManager: this.agentManager,
         agentId,
@@ -7278,6 +7371,7 @@ export class Session {
         root: searchRoot,
         query,
         pathFormat: searchesWorkspace ? "relative" : "absolute",
+        allowExactAbsolutePathOutsideRoot: !searchesWorkspace,
         pathQueryPolicy: searchesWorkspace ? "slashes" : "rooted",
         blankQueryBehavior: searchesWorkspace ? "children" : "none",
         rootAliases: searchesWorkspace ? [] : ["~"],
@@ -8136,6 +8230,7 @@ export class Session {
       ...(result.workspace.labels && result.workspace.labels.length > 0
         ? { labels: result.workspace.labels }
         : {}),
+      locked: Boolean(result.workspace.accessCodeHash),
       metadata: result.workspace.metadata,
       archivingAt: null,
       status: "done",
@@ -8251,6 +8346,7 @@ export class Session {
       projectIconRevision: icon.revision,
       projectRootPath: project.rootPath,
       projectKind: project.kind,
+      locked: Boolean(project.accessCodeHash),
     };
   }
 
@@ -9151,7 +9247,7 @@ export class Session {
       request.background,
       request.callerAgentId,
     );
-    const workspace = await this.withCheckoutForDirectory(cwd, async () => {
+    let workspace = await this.withCheckoutForDirectory(cwd, async () => {
       const directoryExists = await this.filesystem.isDirectory(cwd).catch(() => false);
       if (!directoryExists) {
         throw new SessionRequestError("directory_not_found", `Directory not found: ${cwd}`);
@@ -9169,6 +9265,16 @@ export class Session {
         },
       );
     });
+    if (request.accessCode) {
+      const accessCodeHash = await hashWorkspaceAccessCode(request.accessCode);
+      workspace =
+        (await this.workspaceRegistry.update(workspace.workspaceId, (record) => ({
+          ...record,
+          accessCodeHash,
+          updatedAt: new Date().toISOString(),
+        }))) ?? workspace;
+      this.workspaceAccessAuthorization.grant(workspace.workspaceId);
+    }
     if (!workspace.background) {
       this.workspaceObservation.touchWorkspace(workspace.workspaceId);
     }
@@ -9224,7 +9330,7 @@ export class Session {
 
     const sourceCwd = await resolveWorktreeSourceCwd(source, this.projectRegistry);
 
-    const result = await this.createPaseoWorktreeWorkflow({
+    let result = await this.createPaseoWorktreeWorkflow({
       cwd: sourceCwd,
       workspaceId,
       projectId: source.projectId,
@@ -9242,6 +9348,20 @@ export class Session {
       ...(await this.workspaceBackgroundIntent(request.background, request.callerAgentId)),
       caller: this.currentCaller(request.callerAgentId),
     });
+
+    if (request.accessCode) {
+      const accessCodeHash = await hashWorkspaceAccessCode(request.accessCode);
+      const workspace = await this.workspaceRegistry.update(
+        result.workspace.workspaceId,
+        (record) => ({
+          ...record,
+          accessCodeHash,
+          updatedAt: new Date().toISOString(),
+        }),
+      );
+      if (workspace) result = { ...result, workspace };
+      this.workspaceAccessAuthorization.grant(result.workspace.workspaceId);
+    }
 
     const descriptor = await this.describeCreatedWorktreeWorkspace(result);
     await this.workspaceUpdates.emitCreated(
@@ -9394,6 +9514,10 @@ export class Session {
         projectsBefore.set(project.projectId, project);
       }
       const project = await this.workspaceProvisioning.findOrCreateProjectForDirectory(cwd);
+      if (request.accessCode && projectsBefore.has(project.projectId) && !project.accessCodeHash) {
+        throw new Error("Project is already registered; protect it when it is first added");
+      }
+      await this.applyProjectAccessCode(project, request.accessCode);
       this.sessionLogger.info(
         {
           requestedCwd,
@@ -9439,6 +9563,7 @@ export class Session {
             this.workspaceProvisioning.findOrCreateProjectForDirectory(directoryPath),
         },
       );
+      await this.applyProjectAccessCode(result.project, request.accessCode);
       this.emit({
         type: "project.create_directory.response",
         payload: {
@@ -9602,6 +9727,7 @@ export class Session {
 
       const project =
         await this.workspaceProvisioning.findOrCreateProjectForDirectory(checkoutPath);
+      await this.applyProjectAccessCode(project, request.accessCode);
 
       this.emit({
         type: "project.github.clone.response",
@@ -9627,6 +9753,120 @@ export class Session {
           checkoutPath,
           project: null,
           error: message,
+        },
+      });
+    }
+  }
+
+  private async handleWorkspaceUnlockRequest(
+    workspaceId: string,
+    accessCode: string,
+    requestId: string,
+  ): Promise<void> {
+    const result = await this.workspaceAccessAuthorization.unlock(workspaceId, accessCode);
+    const accepted = result === "accepted";
+    let error: string | null = null;
+    if (result === "workspace_not_found") error = "Workspace not found";
+    if (result === "incorrect_code") error = "Incorrect access code";
+    this.emit({
+      type: "workspace.unlock.response",
+      payload: {
+        requestId,
+        workspaceId,
+        accepted,
+        error,
+      },
+    });
+  }
+
+  private async handleProjectUnlockRequest(
+    projectId: string,
+    accessCode: string,
+    requestId: string,
+  ): Promise<void> {
+    const result = await this.projectAccessAuthorization.unlock(projectId, accessCode);
+    const accepted = result === "accepted";
+    let error: string | null = null;
+    if (result === "project_not_found") error = "Project not found";
+    if (result === "incorrect_code") error = "Incorrect access code";
+    this.emit({
+      type: "project.unlock.response",
+      payload: { requestId, projectId, accepted, error },
+    });
+  }
+
+  private async applyProjectAccessCode(
+    project: PersistedProjectRecord,
+    accessCode: string | undefined,
+  ): Promise<void> {
+    if (!accessCode) return;
+    if (project.accessCodeHash) {
+      const result = await this.projectAccessAuthorization.unlock(project.projectId, accessCode);
+      if (result === "accepted") return;
+      if (result === "incorrect_code") throw new Error("Incorrect project access code");
+      throw new Error("Project not found");
+    }
+
+    const accessCodeHash = await hashProjectAccessCode(accessCode);
+    await this.projectRegistry.update(project.projectId, (record) => ({
+      ...record,
+      accessCodeHash,
+      updatedAt: new Date().toISOString(),
+    }));
+    project.accessCodeHash = accessCodeHash;
+    this.projectAccessAuthorization.grant(project.projectId);
+  }
+
+  private async handleAgentShareCreateRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.share.create.request" }>,
+  ): Promise<void> {
+    try {
+      if (!this.agentShareAccessStore) throw new Error("Collaborative sharing is unavailable");
+      const agent =
+        this.agentManager.getAgent(msg.agentId) ?? (await this.agentStorage.get(msg.agentId));
+      if (!agent) throw new Error("Agent not found");
+      const relay = this.daemonRuntimeConfig?.relay?.settings();
+      if (!relay?.enabled) throw new Error("Enable Relay before creating a collaborative share");
+      const pairing = await generateLocalPairingOffer({
+        paseoHome: this.paseoHome,
+        relayEnabled: true,
+        relayEndpoint: relay.endpoint,
+        relayPublicEndpoint: relay.publicEndpoint,
+        relayUseTls: relay.useTls,
+        relayPublicUseTls: relay.publicUseTls,
+        appBaseUrl: this.daemonRuntimeConfig?.appBaseUrl,
+        includeQr: false,
+        logger: this.sessionLogger,
+      });
+      const offer = pairing.url ? parseConnectionOfferFromUrl(pairing.url) : null;
+      if (!offer) throw new Error("Unable to create Relay connection details");
+      const grant = await this.agentShareAccessStore.create(msg.agentId);
+      this.emit({
+        type: "agent.share.create.response",
+        payload: {
+          requestId: msg.requestId,
+          agentId: msg.agentId,
+          accessToken: grant.accessToken,
+          expiresAt: grant.expiresAt,
+          relay: {
+            serverId: offer.serverId,
+            endpoint: offer.relay.endpoint,
+            useTls: offer.relay.useTls === true,
+            daemonPublicKeyB64: offer.daemonPublicKeyB64,
+          },
+          error: null,
+        },
+      });
+    } catch (error) {
+      this.emit({
+        type: "agent.share.create.response",
+        payload: {
+          requestId: msg.requestId,
+          agentId: msg.agentId,
+          accessToken: null,
+          expiresAt: null,
+          relay: null,
+          error: error instanceof Error ? error.message : String(error),
         },
       });
     }
@@ -10416,6 +10656,32 @@ export class Session {
         this.supportsTimelineItem(entry.item, source),
       );
 
+      let payloadEntries = entries.map((entry) => {
+        const payloadEntry = {
+          // A row keeps the provider that wrote it; older rows have none.
+          provider: entry.provider ?? historyProvider,
+          item: entry.item,
+          timestamp: entry.timestamp,
+          seqStart: entry.seqStart,
+          seqEnd: entry.seqEnd,
+          sourceSeqRanges: entry.sourceSeqRanges,
+          turnMetrics: entry.turnMetrics,
+          turnId: undefined as string | undefined,
+          collapsed: (
+            source
+              ? this.supportsForSource(CLIENT_CAPS.reasoningMergeEnum, source)
+              : this.supports(CLIENT_CAPS.reasoningMergeEnum)
+          )
+            ? entry.collapsed
+            : entry.collapsed.filter((value) => value !== "reasoning_merge"),
+        };
+        payloadEntry.turnId = entry.turnId;
+        return payloadEntry;
+      });
+      if (this.authorization.isAgentShareSession()) {
+        payloadEntries = sanitizeAgentShareEntries(payloadEntries);
+      }
+
       const response: SessionOutboundMessage = {
         type: "fetch_agent_timeline_response",
         payload: {
@@ -10439,28 +10705,7 @@ export class Session {
             : {}),
           activeSegmentStartSeq: fetchedControlTimeline.activeSegmentStartSeq,
           totalCount: fetchedControlTimeline.totalCount,
-          entries: entries.map((entry) => {
-            const payloadEntry = {
-              // A row keeps the provider that wrote it; older rows have none.
-              provider: entry.provider ?? historyProvider,
-              item: entry.item,
-              timestamp: entry.timestamp,
-              seqStart: entry.seqStart,
-              seqEnd: entry.seqEnd,
-              sourceSeqRanges: entry.sourceSeqRanges,
-              turnMetrics: entry.turnMetrics,
-              turnId: undefined as string | undefined,
-              collapsed: (
-                source
-                  ? this.supportsForSource(CLIENT_CAPS.reasoningMergeEnum, source)
-                  : this.supports(CLIENT_CAPS.reasoningMergeEnum)
-              )
-                ? entry.collapsed
-                : entry.collapsed.filter((value) => value !== "reasoning_merge"),
-            };
-            payloadEntry.turnId = entry.turnId;
-            return payloadEntry;
-          }),
+          entries: payloadEntries,
           error: null,
         },
       };
@@ -12236,6 +12481,7 @@ export class Session {
   }
 
   private emitForSource(msg: SessionOutboundMessage, source?: object): void {
+    if (!this.authorization.allowsOutbound(msg)) return;
     if (source && this.onMessageToSource) {
       const authorized = this.delivery.authorizeReply(msg, source);
       if (authorized) this.onMessageToSource(source, authorized);

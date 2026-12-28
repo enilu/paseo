@@ -47,6 +47,12 @@ const PersistedProjectRecordSchema = z.object({
     .nullable()
     .optional()
     .transform((value) => value ?? null),
+  // Optional bcrypt hash for the lightweight per-project access gate.
+  accessCodeHash: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((value) => value ?? null),
   createdAt: z.string(),
   updatedAt: z.string(),
   archivedAt: z.string().nullable(),
@@ -112,6 +118,12 @@ export const PersistedWorkspaceRecordSchema = z.object({
   // Plugin-owned data. Paseo stores it and never reads a key.
   metadata: z.record(z.string(), z.custom<JsonValue>()).default({}),
   untrustedSource: UntrustedWorkspaceSourceSchema.optional(),
+  // Optional bcrypt hash for the lightweight per-workspace access gate.
+  accessCodeHash: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((value) => value ?? null),
   // Public discovery visibility. Contents retain their ordinary lifecycle.
   background: z.boolean().optional().default(false),
 });
@@ -644,6 +656,7 @@ export function createPersistedWorkspaceRecord(input: {
   labels?: string[];
   metadata?: Record<string, JsonValue>;
   untrustedSource?: UntrustedWorkspaceSource;
+  accessCodeHash?: string | null;
   background?: boolean;
 }): PersistedWorkspaceRecord {
   const { background, worktreeManagerPluginId, ...rest } = input;
@@ -657,6 +670,7 @@ export function createPersistedWorkspaceRecord(input: {
     isPaseoOwnedWorktree: input.isPaseoOwnedWorktree ?? false,
     isPaseoOwnedDirectory: input.isPaseoOwnedDirectory ?? false,
     mainRepoRoot: input.mainRepoRoot ?? null,
+    accessCodeHash: input.accessCodeHash ?? null,
     ...(worktreeManagerPluginId ? { worktreeManagerPluginId } : {}),
     archivedAt: input.archivedAt ?? null,
     autoArchivedChangeRequestUrl: input.autoArchivedChangeRequestUrl ?? null,

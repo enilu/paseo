@@ -426,6 +426,20 @@ export const en = {
       unarchive: "Unarchive",
       unarchiving: "Unarchiving...",
     },
+    share: {
+      hostAddressRequired: "Configure a direct address for this host to create share links.",
+      action: "Share session",
+      title: "Share session?",
+      warning: "The encrypted link includes prompts, reasoning, and non-shell tool output. Anyone with the link can view this snapshot for 7 days.",
+      confirm: "Create share link",
+      creating: "Creating encrypted share link…",
+      copyFailed: "Couldn't copy the share link. Try again.",
+      copied: "Share link copied",
+      failed: "Couldn't create share link. Try again.",
+      allowCollaboration: "Allow continuing this session through the link",
+      collaborationWarning: "Anyone with the link can send messages to this agent for 7 days, using your configured tools and permissions. Your host must stay online.",
+    },
+  
   },
   archivedAgents: {
     title: "Archived agents",
@@ -1356,6 +1370,14 @@ export const en = {
         generic: "Set up {{brand}} on this host to use its features.",
       },
     },
+    access: {
+      description: "Enter the access code to view or continue this workspace.",
+      placeholder: "Access code",
+      unlock: "Unlock",
+      unlocking: "Unlocking...",
+      incorrectCode: "Incorrect access code",
+    },
+  
   },
   workspaceLabels: {
     title: "Labels",
@@ -1685,6 +1707,8 @@ export const en = {
       branchInWorktree:
         "{{branch}} is checked out in {{path}}. Choose that worktree under Existing worktree, or branch off it.",
       noProjectUnsupported: "Update the host to start a workspace with no project.",
+      accessCodeRequired: "Enter an access code",
+    
     },
     tooltips: {
       project: "Choose the project",
@@ -1734,6 +1758,12 @@ export const en = {
       promptPlaceholder: "Prompt {{name}}",
       commandPlaceholder: "Run a command, or leave empty for a blank terminal",
     },
+    accessCode: {
+      label: "Protect this workspace",
+      hint: "Others can see its title, but need the access code to open it.",
+      placeholder: "Access code",
+    },
+  
   },
   desktop: {
     windowControls: {
@@ -2716,6 +2746,8 @@ export const en = {
         tlsError: "TLS error. Turn off SSL unless you have HTTPS configured in front of this host.",
         unableToConnect: "Can't connect. Check the address, port, and that this host is reachable.",
         details: "Details: {{detail}}",
+        passwordRequired: "Enter the daemon password",
+      
       },
     },
     remoteSsh: {
@@ -3150,6 +3182,8 @@ export const en = {
       permissions: "Permissions",
       diagnostics: "Diagnostics",
       about: "About",
+      releaseNotes: "Release notes",
+    
     },
     clientHosts: {
       title: "Saved hosts",
@@ -3617,6 +3651,12 @@ export const en = {
           zhCN: "Simplified Chinese",
         },
       },
+      codexNativeHistory: {
+        label: "Show Codex native history",
+        description: "Include Codex App and codex-web sessions in Import session",
+        accessibilityLabel: "Show Codex native history",
+      },
+    
     },
     diagnostics: {
       title: "Diagnostics",
@@ -3782,6 +3822,27 @@ export const en = {
         previewAccessibility: "Live preview of content typography, syntax theme, and code font",
         previewContent: "Readable content and code preview",
       },
+      background: {
+        title: "Custom background",
+        configured: "Background image enabled",
+        notConfigured: "No background image",
+        description: "PNG, JPEG, or WebP up to 20 MB. The image stays on this device.",
+        choose: "Choose image",
+        replace: "Replace image",
+        remove: "Remove",
+        opacity: "Background opacity",
+        opacityHint: "How strongly the image appears behind the interface (20–100%)",
+        blur: "Background blur",
+        blurHint: "Soften the image behind the interface (0–20 px)",
+        errorTitle: "Custom background",
+        errors: {
+          "unsupported-type": "Choose a PNG, JPEG, or WebP image.",
+          "too-large": "Choose an image smaller than 20 MB.",
+          saveFailed: "The background image could not be saved.",
+          removeFailed: "The background image could not be removed.",
+        },
+      },
+    
     },
     shortcuts: {
       dialogTitle: "Shortcuts",
@@ -4533,6 +4594,10 @@ export const en = {
       discardMessage: "You have unsaved changes to this project.",
       discardConfirm: "Discard",
     },
+    releaseNotes: {
+      description: "A manually maintained history of intentional Paseo releases. Entries are added for published versions, not for individual commits.",
+    },
+  
   },
   externalProtocolPrompt: {
     title: "Open external link",

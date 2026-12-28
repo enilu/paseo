@@ -12,9 +12,13 @@ const FAILED: AttachmentPreviewUrl = { status: "failed" };
 
 function attachmentKey(attachment: AttachmentMetadata | null | undefined): string | null {
   if (!attachment) return null;
-  return [attachment.id, attachment.storageType, attachment.storageKey, attachment.mimeType].join(
-    "\u0000",
-  );
+  return [
+    attachment.id,
+    attachment.storageType,
+    attachment.storageKey,
+    attachment.mimeType,
+    attachment.createdAt,
+  ].join("\u0000");
 }
 
 /**

@@ -37,6 +37,7 @@ function KnownHostRoute() {
 
   const stack = (
     <ThemedStack
+      navigationBackgroundColor="transparent"
       screenOptions={HOST_STACK_SCREEN_OPTIONS}
       screenOwnedAppearance={SCREEN_OWNED_APPEARANCE}
     >

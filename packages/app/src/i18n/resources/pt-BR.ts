@@ -429,6 +429,20 @@ export const ptBR: TranslationResources = {
       unarchive: "Desarquivar",
       unarchiving: "Desarquivando...",
     },
+    share: {
+      hostAddressRequired: "Configure um endereço direto para este host para criar links de compartilhamento.",
+      action: "Compartilhar sessão",
+      title: "Compartilhar sessão?",
+      warning: "O link criptografado inclui prompts, raciocínio e resultados de ferramentas que não sejam Shell. Qualquer pessoa com o link pode ver este registro por 7 dias.",
+      confirm: "Criar link",
+      creating: "Criando link criptografado…",
+      copyFailed: "Não foi possível copiar o link de compartilhamento. Tente novamente.",
+      copied: "Link de compartilhamento copiado",
+      failed: "Não foi possível criar o link. Tente novamente.",
+      allowCollaboration: "Permitir continuar esta sessão pelo link",
+      collaborationWarning: "Qualquer pessoa com o link pode enviar mensagens a este agente por 7 dias usando suas ferramentas e permissões. Seu host deve permanecer online.",
+    },
+  
   },
   archivedAgents: {
     title: "Agentes arquivados",
@@ -1360,6 +1374,14 @@ export const ptBR: TranslationResources = {
         generic: "Configure o {{brand}} neste host para usar seus recursos.",
       },
     },
+    access: {
+      description: "Enter the access code to view or continue this workspace.",
+      placeholder: "Access code",
+      unlock: "Unlock",
+      unlocking: "Unlocking...",
+      incorrectCode: "Incorrect access code",
+    },
+  
   },
   workspaceLabels: {
     title: "Etiquetas",
@@ -1693,6 +1715,8 @@ export const ptBR: TranslationResources = {
       branchInWorktree:
         "{{branch}} está em uso em {{path}}. Escolha esse worktree em Worktree existente, ou crie uma branch a partir dela.",
       noProjectUnsupported: "Atualize o host para iniciar um workspace sem projeto.",
+      accessCodeRequired: "Enter an access code",
+    
     },
     tooltips: {
       project: "Choose the project",
@@ -1742,6 +1766,12 @@ export const ptBR: TranslationResources = {
       promptPlaceholder: "Prompt {{name}}",
       commandPlaceholder: "Run a command, or leave empty for a blank terminal",
     },
+    accessCode: {
+      label: "Protect this workspace",
+      hint: "Others can see its title, but need the access code to open it.",
+      placeholder: "Access code",
+    },
+  
   },
   desktop: {
     windowControls: {
@@ -2730,6 +2760,8 @@ export const ptBR: TranslationResources = {
         unableToConnect:
           "Não é possível conectar. Verifique o endereço, a porta e se este host está acessível.",
         details: "Detalhes: {{detail}}",
+        passwordRequired: "Digite a senha do daemon",
+      
       },
     },
     remoteSsh: {
@@ -3166,6 +3198,8 @@ export const ptBR: TranslationResources = {
       permissions: "Permissões",
       diagnostics: "Diagnósticos",
       about: "Sobre",
+      releaseNotes: en.settings.sections.releaseNotes,
+    
     },
     clientHosts: {
       title: "Hosts salvos",
@@ -3508,6 +3542,8 @@ export const ptBR: TranslationResources = {
           zhCN: "Chinês simplificado",
         },
       },
+      codexNativeHistory: en.settings.general.codexNativeHistory,
+    
     },
     diagnostics: {
       title: "Diagnósticos",
@@ -3675,6 +3711,27 @@ export const ptBR: TranslationResources = {
           "Prévia ao vivo da tipografia de conteúdo, do tema de sintaxe e da fonte de código",
         previewContent: "Prévia de conteúdo e código",
       },
+      background: {
+        title: "Plano de fundo personalizado",
+        configured: "Imagem de fundo ativada",
+        notConfigured: "Nenhuma imagem de fundo",
+        description: "PNG, JPEG ou WebP de até 20 MB. A imagem permanece neste dispositivo.",
+        choose: "Escolher imagem",
+        replace: "Substituir imagem",
+        remove: "Remover",
+        opacity: "Opacidade do plano de fundo",
+        opacityHint: "Intensidade da imagem exibida atrás da interface (20–100%)",
+        blur: "Desfoque do plano de fundo",
+        blurHint: "Suaviza a imagem atrás da interface (0–20 px)",
+        errorTitle: "Plano de fundo personalizado",
+        errors: {
+          "unsupported-type": "Escolha uma imagem PNG, JPEG ou WebP.",
+          "too-large": "Escolha uma imagem menor que 20 MB.",
+          saveFailed: "Não foi possível salvar a imagem de fundo.",
+          removeFailed: "Não foi possível remover a imagem de fundo.",
+        },
+      },
+    
     },
     shortcuts: {
       dialogTitle: "Atalhos",
@@ -4420,6 +4477,8 @@ export const ptBR: TranslationResources = {
       discardMessage: "Você tem alterações não salvas neste projeto.",
       discardConfirm: "Descartar",
     },
+    releaseNotes: en.settings.releaseNotes,
+  
   },
   externalProtocolPrompt: {
     title: "Abrir link externo",

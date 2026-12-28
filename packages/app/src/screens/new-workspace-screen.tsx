@@ -10,6 +10,9 @@ import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { EditingTextInput } from "@/components/ui/text-input";
+import { Switch } from "@/components/ui/switch";
+import { useWorkspaceAccessStore } from "@/stores/workspace-access-store";
 import { createNameId } from "mnemonic-id";
 import { useQueryClient } from "@tanstack/react-query";
 import { useHostQuery } from "@/data/host-query";
@@ -998,6 +1001,11 @@ export function NewWorkspaceScreen({
   const { workspace } = creationResult;
   const client = useHostRuntimeClient(selectedServerId);
   const isConnected = useHostRuntimeIsConnected(selectedServerId);
+  const supportsWorkspaceAccessCode =
+    useHostFeature(selectedServerId, "workspaceAccessCode") && supportsWorkspaceMultiplicity;
+  const markWorkspaceUnlocked = useWorkspaceAccessStore((state) => state.unlock);
+  const [protectWorkspace, setProtectWorkspace] = useState(false);
+  const [workspaceAccessCode, setWorkspaceAccessCode] = useState("");
   const {
     choice: projectChoice,
     selectedProject,
@@ -1314,6 +1322,7 @@ export function NewWorkspaceScreen({
         onEvent: input.onEvent,
         mergeWorkspaces,
         serverId: selectedServerId,
+        accessCode: protectWorkspace ? workspaceAccessCode.trim() : undefined,
         resolveClient: withConnectedClient,
         messages: {
           createFailed: t("newWorkspace.errors.createWorktreeFailed"),
@@ -1321,11 +1330,17 @@ export function NewWorkspaceScreen({
           chooseProject: "Choose a project",
         },
       };
+      if (protectWorkspace && !workspaceAccessCode.trim()) {
+        throw new Error(t("newWorkspace.errors.accessCodeRequired"));
+      }
       if (projectChoice.kind !== "project") {
         const normalizedWorkspace = await createNewWorkspace({
           ...creation,
           placement: { kind: projectChoice.kind },
         });
+        if (protectWorkspace && workspaceAccessCode.trim()) {
+          markWorkspaceUnlocked(selectedServerId, normalizedWorkspace.workspace.id);
+        }
         setCreationResult(normalizedWorkspace);
         return normalizedWorkspace;
       }
@@ -1366,6 +1381,9 @@ export function NewWorkspaceScreen({
           branchName: setup.getSnapshot().branch,
         },
       });
+      if (protectWorkspace && workspaceAccessCode.trim()) {
+        markWorkspaceUnlocked(selectedServerId, normalizedWorkspace.workspace.id);
+      }
       setCreationResult(normalizedWorkspace);
       return normalizedWorkspace;
     },
@@ -1374,8 +1392,10 @@ export function NewWorkspaceScreen({
       creationResult,
       effectiveIsolation,
       launchTarget,
+      markWorkspaceUnlocked,
       mergeWorkspaces,
       projectChoice.kind,
+      protectWorkspace,
       queryClient,
       selectedItem,
       selectedProject,
@@ -1385,6 +1405,7 @@ export function NewWorkspaceScreen({
       supportsWorkspaceMultiplicity,
       t,
       withConnectedClient,
+      workspaceAccessCode,
       workingDirectory,
       workspaceStart,
     ],
@@ -1741,6 +1762,14 @@ export function NewWorkspaceScreen({
         formStack={formStack}
         onImportSession={importSession.open}
       >
+        <WorkspaceAccessCodeControl
+          supported={supportsWorkspaceAccessCode}
+          enabled={protectWorkspace}
+          accessCode={workspaceAccessCode}
+          onEnabledChange={setProtectWorkspace}
+          onAccessCodeChange={setWorkspaceAccessCode}
+          disabled={isPending}
+        />
         {composer}
       </NewWorkspaceLayout>
       {importSession.sheet}
@@ -1918,7 +1947,80 @@ const styles = StyleSheet.create((theme) => ({
     fontWeight: theme.fontWeight.normal,
     color: theme.colors.foreground,
   },
+  accessCodeSection: {
+    width: "100%",
+    marginBottom: theme.spacing[4],
+    paddingHorizontal: theme.spacing[4],
+    gap: theme.spacing[2],
+  },
+  accessCodeToggleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: theme.spacing[4],
+  },
+  accessCodeCopy: { flex: 1, gap: theme.spacing[1] },
+  accessCodeLabel: { color: theme.colors.foreground, fontSize: theme.fontSize.sm },
+  accessCodeHint: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
+  accessCodeInput: {
+    color: theme.colors.foreground,
+    backgroundColor: theme.colors.surface1,
+    borderColor: theme.colors.border,
+    borderWidth: 1,
+    borderRadius: theme.borderRadius.md,
+    paddingHorizontal: theme.spacing[3],
+    paddingVertical: theme.spacing[2],
+  },
 }));
+
+function WorkspaceAccessCodeControl({
+  supported,
+  enabled,
+  accessCode,
+  onEnabledChange,
+  onAccessCodeChange,
+  disabled,
+}: {
+  supported: boolean;
+  enabled: boolean;
+  accessCode: string;
+  onEnabledChange: (value: boolean) => void;
+  onAccessCodeChange: (value: string) => void;
+  disabled: boolean;
+}) {
+  const { t } = useTranslation();
+  if (!supported) return null;
+
+  return (
+    <View style={styles.accessCodeSection}>
+      <View style={styles.accessCodeToggleRow}>
+        <View style={styles.accessCodeCopy}>
+          <Text style={styles.accessCodeLabel}>{t("newWorkspace.accessCode.label")}</Text>
+          <Text style={styles.accessCodeHint}>{t("newWorkspace.accessCode.hint")}</Text>
+        </View>
+        <Switch
+          value={enabled}
+          onValueChange={onEnabledChange}
+          disabled={disabled}
+          accessibilityLabel={t("newWorkspace.accessCode.label")}
+        />
+      </View>
+      {enabled ? (
+        <EditingTextInput
+          initialValue={accessCode}
+          onChangeText={onAccessCodeChange}
+          secureTextEntry
+          autoCapitalize="none"
+          autoCorrect={false}
+          editable={!disabled}
+          placeholder={t("newWorkspace.accessCode.placeholder")}
+          style={styles.accessCodeInput}
+          testID="new-workspace-access-code-input"
+        />
+      ) : null}
+    </View>
+  );
+}
 
 /**
  * The ref picker's branch, change-request, and forge-wording queries. Default branch suggestions
