@@ -130,5 +130,15 @@ pub fn apply_surface_translucency(choice: ThemeChoice, surface_alpha: f32, cx: &
         c.table = rgb(p.surface).alpha(table_alpha).into();
         c.table_even = rgb(p.hover).alpha(table_even_alpha).into();
         c.table_head = rgb(p.hover).alpha(table_head_alpha).into();
+        c.title_bar = if has_wallpaper {
+            rgb(p.page).alpha(0.).into()
+        } else {
+            rgb(p.page).into()
+        };
+        c.title_bar_border = if has_wallpaper {
+            rgb(p.border).alpha(0.3).into()
+        } else {
+            rgb(p.border).into()
+        };
     });
 }

@@ -45,7 +45,11 @@ impl Desktop {
             .items_center()
             .overflow_x_scroll()
             .border_b_1()
-            .border_color(rgb(colors.border).alpha(0.65))
+            .border_color(rgb(colors.border).alpha(if self.wallpaper.is_some() {
+                0.3
+            } else {
+                0.65
+            }))
             .px_3()
             .gap_1();
         let view = cx.entity().downgrade();
@@ -83,7 +87,11 @@ impl Desktop {
                     .flex()
                     .items_center()
                     .rounded_md()
-                    .when(active, |r| r.bg(rgb(colors.hover)))
+                    .when(active, |r| {
+                        r.bg(self.surface(colors.hover, 0.45))
+                            .border_1()
+                            .border_color(rgb(colors.border).alpha(0.4))
+                    })
                     .drag_over::<TabDrag>(move |style, _, _, _| {
                         style.border_l_2().border_color(rgb(colors.green))
                     })

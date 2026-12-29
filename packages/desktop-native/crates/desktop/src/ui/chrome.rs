@@ -923,13 +923,17 @@ impl Desktop {
         let view = cx.entity().downgrade();
         TitleBar::new()
             .h(px(36.))
-            .bg(self.surface(colors.surface, 0.72))
+            .when(self.wallpaper.is_none(), |bar| bar.bg(rgb(colors.page)))
             .pl_3()
             .flex()
             .items_center()
             .gap_3()
             .border_b_1()
-            .border_color(rgb(colors.border).alpha(0.65))
+            .border_color(rgb(colors.border).alpha(if self.wallpaper.is_some() {
+                0.3
+            } else {
+                0.65
+            }))
             .child(
                 tool("toggle-sidebar", IconName::PanelLeft, "切换侧栏")
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -1465,9 +1469,17 @@ impl Desktop {
                                 .ghost()
                                 .size(px(32.))
                                 .rounded_md()
-                                .bg(self.surface(colors.surface, 0.95))
+                                .bg(rgb(colors.surface).alpha(
+                                    self.settings
+                                        .appearance
+                                        .surface_overlay_opacity(self.wallpaper.is_some()),
+                                ))
                                 .border_1()
-                                .border_color(rgb(colors.border))
+                                .border_color(rgb(colors.border).alpha(if self.wallpaper.is_some() {
+                                    0.45
+                                } else {
+                                    1.
+                                }))
                                 .accessibility_label("分享会话")
                                 .tooltip("分享会话")
                                 .disabled(
