@@ -2362,12 +2362,32 @@ impl Desktop {
                 cached.1.update(cx, |s, cx| s.set_text(&rendered_text, cx));
                 cached.0 = rendered_text;
             }
+            let block_key = text_key.clone();
             content = content.child(
                 TextView::new(&cached.1)
                     .style(font_styles.markdown)
                     .inline_code_style(font_styles.code)
                     .selectable(true)
-                    .scrollable(false),
+                    .scrollable(false)
+                    .code_block_actions(move |block, _, _| {
+                        use std::hash::{Hash, Hasher};
+                        let code = block.code().to_string();
+                        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                        block_key.hash(&mut hasher);
+                        code.hash(&mut hasher);
+                        let id = hasher.finish();
+                        Button::new(("copy-code-block", id))
+                            .icon(IconName::Copy)
+                            .ghost()
+                            .small()
+                            .size(px(24.))
+                            .accessibility_label("复制代码")
+                            .tooltip("复制代码")
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
+                            })
+                            .into_any_element()
+                    }),
             );
             // O(1) monotonic LRU stamp instead of scanning a VecDeque on every painted row.
             self.markdown_clock = self.markdown_clock.wrapping_add(1);
