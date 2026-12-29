@@ -25,7 +25,7 @@ impl SettingsSection {
     fn description(self) -> &'static str {
         match self {
             Self::Connection => "管理当前 daemon 的连接地址和认证。",
-            Self::Appearance => "设置字体、内容宽度，以及壁纸和窗口透明效果。",
+            Self::Appearance => "设置主题、字体、内容宽度，以及自定义背景与毛玻璃效果。",
             Self::Chat => "设置发送方式、聊天详细程度和提示词导航。",
             Self::Sharing => "为当前服务器保存分享服务地址。",
             Self::General => "启动恢复与本机偏好。",
@@ -79,7 +79,11 @@ impl Desktop {
         let mut nav = div()
             .w(px(280.))
             .flex_none()
-            .bg(self.surface(colors.sidebar, 0.82))
+            .bg(rgb(colors.sidebar).alpha(
+                self.settings
+                    .appearance
+                    .sidebar_overlay_opacity(self.wallpaper.is_some()),
+            ))
             .border_r_1()
             .border_color(rgb(colors.border).alpha(0.65))
             .flex()

@@ -134,6 +134,7 @@ impl Desktop {
             .and_then(|i| args.get(i + 1))
         {
             self.wallpaper = Some(path.into());
+            self.wallpaper_display = self.wallpaper.clone();
             self.settings.appearance.wallpaper = Some(path.into());
         }
         state.timeline = Arc::new(timeline);
@@ -144,13 +145,7 @@ impl Desktop {
     }
     pub(super) fn surface(&self, color: u32, alpha: f32) -> Hsla {
         rgb(color)
-            .alpha(
-                if self.wallpaper.is_some() || self.settings.appearance.transparent_window {
-                    alpha
-                } else {
-                    1.
-                },
-            )
+            .alpha(if self.wallpaper.is_some() { alpha } else { 1. })
             .into()
     }
     pub(super) fn close_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1152,7 +1147,11 @@ impl Desktop {
                     .border_1()
                     .border_color(rgb(colors.border))
                     .rounded(px(16.))
-                    .bg(self.surface(colors.surface, 0.95))
+                    .bg(rgb(colors.surface).alpha(
+                        self.settings
+                            .appearance
+                            .surface_overlay_opacity(self.wallpaper.is_some()),
+                    ))
                     .drag_over::<ExternalPaths>(move |style, _, _, _| {
                         style
                             .border_color(rgb(colors.green))

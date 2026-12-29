@@ -119,13 +119,17 @@ impl Desktop {
         let mut row = div()
             .id("sidebar-usage")
             .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .px_3()
-            .py(px(8.))
+            .py(px(7.))
             .border_t_1()
             .border_color(rgb(colors.border).alpha(0.35))
             .flex()
+            .flex_wrap()
             .items_center()
-            .gap_3()
+            .gap_x_2()
+            .gap_y_1()
             .cursor_pointer()
             .on_click(cx.listener(|this, _, window, cx| {
                 this.open_surface(DialogKind::Usage, window, cx);
@@ -145,6 +149,20 @@ impl Desktop {
                 )
                 .into_any_element();
         }
+        let total_windows: usize = self
+            .state
+            .usage
+            .sources
+            .iter()
+            .flat_map(|source| source.windows.iter())
+            .filter(|window| {
+                window.used_pct.is_some()
+                    && ![window.short_label.as_str(), window.label.as_str()]
+                        .iter()
+                        .any(|value| value.to_ascii_lowercase().contains("rolling"))
+            })
+            .count();
+        let compact = total_windows >= 3;
         for source in &self.state.usage.sources {
             if source.has_error && source.windows.is_empty() {
                 let (icon, color) = if source.needs_manual_refresh {
@@ -152,21 +170,32 @@ impl Desktop {
                 } else {
                     (IconName::CircleAlert, colors.error)
                 };
-                row = row.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .flex_none()
-                        .child(Icon::new(icon).size(px(12.)).text_color(rgb(color)))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(colors.muted))
-                                .truncate()
-                                .child(source.label.clone()),
-                        ),
-                );
+                let tip = if source.error_message.is_empty() {
+                    source.label.clone()
+                } else {
+                    format!("{}：{}", source.label, source.error_message)
+                };
+                let mut badge = div()
+                    .id(SharedString::from(format!("usage-err-{}", source.id)))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .flex_none()
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                    })
+                    .child(Icon::new(icon).size(px(12.)).text_color(rgb(color)));
+                if total_windows == 0 {
+                    badge = badge.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(colors.muted))
+                            .max_w(px(120.))
+                            .truncate()
+                            .child(source.label.clone()),
+                    );
+                }
+                row = row.child(badge);
                 continue;
             }
             for (window_index, window) in source.windows.iter().enumerate() {
@@ -187,10 +216,33 @@ impl Desktop {
                 } else {
                     colors.green
                 };
-                let label = if window.short_label.is_empty() {
+                let full_label = if window.short_label.is_empty() {
                     window.label.clone()
                 } else {
                     window.short_label.clone()
+                };
+                let display_label = compact_usage_window_label(&full_label, compact);
+                let indicator: AnyElement = if compact {
+                    div()
+                        .size(px(6.))
+                        .rounded_full()
+                        .bg(rgb(tone))
+                        .into_any_element()
+                } else {
+                    div()
+                        .w(px(28.))
+                        .h(px(4.))
+                        .rounded_full()
+                        .bg(rgb(colors.hover))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .w(relative((clamped as f32) / 100.0))
+                                .h_full()
+                                .rounded_full()
+                                .bg(rgb(tone)),
+                        )
+                        .into_any_element()
                 };
                 row = row.child(
                     div()
@@ -204,10 +256,10 @@ impl Desktop {
                         )))
                         .tooltip({
                             let source_label = source.label.clone();
-                            let window_label = if label.is_empty() {
+                            let window_label = if full_label.is_empty() {
                                 String::new()
                             } else {
-                                format!(" · {}", label)
+                                format!(" · {}", full_label)
                             };
                             move |window, cx| {
                                 let text =
@@ -215,21 +267,7 @@ impl Desktop {
                                 gpui_kit::component::tooltip::Tooltip::new(text).build(window, cx)
                             }
                         })
-                        .child(
-                            div()
-                                .w(px(44.))
-                                .h(px(5.))
-                                .rounded_full()
-                                .bg(rgb(colors.hover))
-                                .overflow_hidden()
-                                .child(
-                                    div()
-                                        .w(relative((clamped as f32) / 100.0))
-                                        .h_full()
-                                        .rounded_full()
-                                        .bg(rgb(tone)),
-                                ),
-                        )
+                        .child(indicator)
                         .child(
                             div()
                                 .text_xs()
@@ -238,10 +276,10 @@ impl Desktop {
                                 .child(format!(
                                     "{:.0}%{}",
                                     percent,
-                                    if label.is_empty() {
+                                    if display_label.is_empty() {
                                         String::new()
                                     } else {
-                                        format!(" {}", label)
+                                        format!(" {}", display_label)
                                     }
                                 )),
                         ),
@@ -264,7 +302,11 @@ impl Desktop {
             .h_full()
             .flex()
             .flex_col()
-            .bg(self.surface(colors.sidebar, 0.82))
+            .bg(rgb(colors.sidebar).alpha(
+                self.settings
+                    .appearance
+                    .sidebar_overlay_opacity(self.wallpaper.is_some()),
+            ))
             .child(
                 div()
                     .px(px(8.))
@@ -1126,4 +1168,37 @@ mod tests {
         assert_eq!(initial("👩‍💻 work"), "👩‍💻");
         assert_eq!(initial(""), "?");
     }
+
+    #[test]
+    fn compact_usage_window_label_shortens_verbose_labels() {
+        assert_eq!(
+            super::compact_usage_window_label("Claude and GPT wk", true),
+            "Claude wk"
+        );
+        assert_eq!(
+            super::compact_usage_window_label("Gemini wk", true),
+            "Gemini wk"
+        );
+        assert_eq!(super::compact_usage_window_label("wk", true), "wk");
+        assert_eq!(
+            super::compact_usage_window_label("Claude and GPT wk", false),
+            "Claude and GPT wk"
+        );
+    }
+}
+
+fn compact_usage_window_label(label: &str, compact: bool) -> String {
+    let trimmed = label.trim();
+    if !compact || trimmed.len() <= 10 {
+        return trimmed.to_string();
+    }
+    let shortened = trimmed.replace(" and GPT", "");
+    if shortened.len() <= 12 {
+        return shortened;
+    }
+    shortened
+        .split_whitespace()
+        .last()
+        .unwrap_or(trimmed)
+        .to_string()
 }

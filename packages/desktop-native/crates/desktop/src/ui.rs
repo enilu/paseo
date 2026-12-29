@@ -240,10 +240,12 @@ pub struct Desktop {
     share_link: Entity<InputState>,
     allow_collaboration: bool,
     background_slider: Entity<SliderState>,
-    wallpaper_slider: Entity<SliderState>,
+    blur_slider: Entity<SliderState>,
     wallpaper: Option<std::path::PathBuf>,
+    wallpaper_display: Option<std::path::PathBuf>,
     appearance_busy: bool,
     wallpaper_task: Option<Task<()>>,
+    blur_task: Option<Task<()>>,
 }
 fn picker(window: &mut Window, cx: &mut Context<Desktop>) -> Picker {
     cx.new(|cx| {
@@ -420,13 +422,13 @@ impl Desktop {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索项目或会话…"));
         let rename = cx.new(|cx| InputState::new(window, cx).placeholder("会话名称"));
         let background_slider = cx.new(|cx| {
-            let mut state = SliderState::new().min(0.).max(100.).step(1.);
+            let mut state = SliderState::new().min(20.).max(100.).step(1.);
             state.set_value(settings.appearance.background_opacity * 100., window, cx);
             state
         });
-        let wallpaper_slider = cx.new(|cx| {
-            let mut state = SliderState::new().min(0.).max(100.).step(1.);
-            state.set_value(settings.appearance.wallpaper_opacity * 100., window, cx);
+        let blur_slider = cx.new(|cx| {
+            let mut state = SliderState::new().min(0.).max(20.).step(1.);
+            state.set_value(settings.appearance.background_blur, window, cx);
             state
         });
         let wallpaper = settings
@@ -547,6 +549,7 @@ impl Desktop {
                         return;
                     };
                     this.settings.appearance.background_opacity = *value / 100.;
+                    this.apply_surface_translucency(cx);
                     if matches!(event, SliderEvent::Release(_)) {
                         this.save_appearance(cx);
                     }
@@ -554,17 +557,18 @@ impl Desktop {
                 },
             ),
             cx.subscribe_in(
-                &wallpaper_slider,
+                &blur_slider,
                 window,
-                |this, _, event: &SliderEvent, _, cx| {
+                |this, _, event: &SliderEvent, window, cx| {
                     let (SliderEvent::Change(SliderValue::Single(value))
                     | SliderEvent::Release(SliderValue::Single(value))) = event
                     else {
                         return;
                     };
-                    this.settings.appearance.wallpaper_opacity = *value / 100.;
+                    this.settings.appearance.background_blur = value.round().clamp(0., 20.);
                     if matches!(event, SliderEvent::Release(_)) {
                         this.save_appearance(cx);
+                        this.refresh_wallpaper_blur(window, cx);
                     }
                     cx.notify();
                 },
@@ -874,12 +878,16 @@ impl Desktop {
             share_link,
             allow_collaboration: false,
             background_slider,
-            wallpaper_slider,
-            wallpaper,
+            blur_slider,
+            wallpaper: wallpaper.clone(),
+            wallpaper_display: wallpaper,
             appearance_busy: false,
             wallpaper_task: None,
+            blur_task: None,
         };
         this.apply_window_background(window);
+        this.apply_surface_translucency(cx);
+        this.refresh_wallpaper_blur(window, cx);
         if preview {
             this.load_preview(window, cx);
         } else if std::env::args().any(|a| a == "--stress") {
@@ -948,11 +956,53 @@ impl Desktop {
         this
     }
     fn apply_window_background(&self, window: &mut Window) {
-        window.set_background_appearance(if self.settings.appearance.transparent_window {
-            WindowBackgroundAppearance::Transparent
-        } else {
-            WindowBackgroundAppearance::Opaque
-        });
+        window.set_background_appearance(WindowBackgroundAppearance::Opaque);
+    }
+    fn apply_surface_translucency(&self, cx: &mut Context<Self>) {
+        let alpha = self
+            .settings
+            .appearance
+            .surface_overlay_opacity(self.wallpaper.is_some());
+        crate::theme::apply_surface_translucency(self.settings.appearance.theme, alpha, cx);
+    }
+    fn refresh_wallpaper_blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(source) = self.wallpaper.clone() else {
+            self.wallpaper_display = None;
+            self.blur_task = None;
+            return;
+        };
+        let blur_px = self.settings.appearance.background_blur.round().clamp(0., 20.) as u32;
+        if blur_px == 0 {
+            self.wallpaper_display = Some(source);
+            self.blur_task = None;
+            cx.notify();
+            return;
+        }
+        let Ok(directory) = Settings::wallpaper_dir() else {
+            self.wallpaper_display = Some(source);
+            return;
+        };
+        let expected_source = source.clone();
+        self.blur_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let rendered = cx
+                .background_executor()
+                .spawn(async move {
+                    paseo_native_client::appearance::render_blurred_wallpaper(
+                        &source, blur_px, &directory,
+                    )
+                })
+                .await;
+            let _ = this.update_in(cx, move |this, _, cx| {
+                let current_blur =
+                    this.settings.appearance.background_blur.round().clamp(0., 20.) as u32;
+                if this.wallpaper.as_ref() == Some(&expected_source) && current_blur == blur_px {
+                    if let Ok(path) = rendered {
+                        this.wallpaper_display = Some(path);
+                        cx.notify();
+                    }
+                }
+            });
+        }));
     }
     fn save_appearance(&mut self, cx: &mut Context<Self>) -> bool {
         self.settings.appearance.normalize();
@@ -1019,12 +1069,14 @@ impl Desktop {
                     paseo_native_client::appearance::import_wallpaper(&source, &assets)
                 })
                 .await;
-            let _ = this.update_in(cx, move |this, _, cx| {
+            let _ = this.update_in(cx, move |this, window, cx| {
                 this.appearance_busy = false;
                 match result {
                     Ok(path) => {
                         let old = this.settings.appearance.wallpaper.replace(path.clone());
-                        this.wallpaper = Some(path);
+                        this.wallpaper = Some(path.clone());
+                        this.wallpaper_display = Some(path);
+                        this.apply_surface_translucency(cx);
                         if this.save_appearance(cx)
                             && let Some(old) = old
                         {
@@ -1032,6 +1084,7 @@ impl Desktop {
                                 &old, &directory,
                             );
                         }
+                        this.refresh_wallpaper_blur(window, cx);
                     }
                     Err(error) => this.local_error = error.to_string(),
                 }
@@ -1042,6 +1095,9 @@ impl Desktop {
     fn remove_wallpaper(&mut self, cx: &mut Context<Self>) {
         let old = self.settings.appearance.wallpaper.take();
         self.wallpaper = None;
+        self.wallpaper_display = None;
+        self.blur_task = None;
+        self.apply_surface_translucency(cx);
         if self.save_appearance(cx)
             && let (Some(path), Ok(directory)) = (old, Settings::wallpaper_dir())
         {
@@ -1056,11 +1112,14 @@ impl Desktop {
         self.sync_font_inputs(window, cx);
         self.apply_font_settings(cx);
         self.wallpaper = None;
+        self.wallpaper_display = None;
+        self.blur_task = None;
         self.background_slider
             .update(cx, |s, cx| s.set_value(75., window, cx));
-        self.wallpaper_slider
-            .update(cx, |s, cx| s.set_value(100., window, cx));
+        self.blur_slider
+            .update(cx, |s, cx| s.set_value(0., window, cx));
         self.apply_window_background(window);
+        self.apply_surface_translucency(cx);
         if self.save_appearance(cx)
             && let (Some(path), Ok(directory)) = (old, Settings::wallpaper_dir())
         {
@@ -1149,45 +1208,30 @@ impl Desktop {
             .flex()
             .flex_col()
             .child(top);
-        let background =
-            panel
-                .child(settings::setting_row(
-                    colors,
-                    "窗口透明",
-                    "透出 Windows 桌面，文字保持清晰。",
-                    Checkbox::new("desktop-transparency")
-                        .accessibility_label("窗口透明，透出桌面")
-                        .label("启用")
-                        .checked(self.settings.appearance.transparent_window)
-                        .on_click(cx.listener(|this, value: &bool, window, cx| {
-                            this.settings.appearance.transparent_window = *value;
-                            this.apply_window_background(window);
-                            this.save_appearance(cx);
-                        })),
-                ))
-                .child(settings::setting_row(
-                    colors,
-                    "背景遮罩",
-                    &format!(
-                        "不透明度 {:.0}% · 数值越低，背景越清晰。",
-                        self.settings.appearance.background_opacity * 100.
-                    ),
-                    Slider::new(&self.background_slider).w(px(220.)).disabled(
-                        self.wallpaper.is_none() && !self.settings.appearance.transparent_window,
-                    ),
-                ))
-                .child(settings::setting_row(
-                    colors,
-                    "壁纸强度",
-                    &format!(
-                        "不透明度 {:.0}%",
-                        self.settings.appearance.wallpaper_opacity * 100.
-                    ),
-                    Slider::new(&self.wallpaper_slider)
-                        .w(px(220.))
-                        .disabled(self.wallpaper.is_none()),
-                ))
-                .child(
+        let background = panel
+            .child(settings::setting_row(
+                colors,
+                "背景透明度",
+                &format!(
+                    "调整背景图片在界面后的显示强度（20–100%）· 当前 {:.0}%",
+                    self.settings.appearance.background_opacity * 100.
+                ),
+                Slider::new(&self.background_slider)
+                    .w(px(220.))
+                    .disabled(self.wallpaper.is_none()),
+            ))
+            .child(settings::setting_row(
+                colors,
+                "背景模糊",
+                &format!(
+                    "柔化界面后的背景图片（0–20 px）· 当前 {:.0} px",
+                    self.settings.appearance.background_blur
+                ),
+                Slider::new(&self.blur_slider)
+                    .w(px(220.))
+                    .disabled(self.wallpaper.is_none()),
+            ))
+            .child(
                     div()
                         .pt_5()
                         .flex()
@@ -2186,20 +2230,23 @@ impl Desktop {
             &self.folded_turns.hidden,
         );
         let mut content = div()
-            .w_full()
+            .when(!user, |content| content.w_full())
             .min_w_0()
-            .when(user, |content| content.max_w(relative(0.85)))
+            .when(user, |content| content.max_w_full())
             .text_size(px(if tool {
                 self.settings.appearance.fonts.code_font_size
             } else {
                 self.settings.appearance.fonts.content_font_size
             }))
-            .line_height(relative(if tool { 1.25 } else { 1.65 }))
+            .line_height(relative(if tool { 1.25 } else { 1.6 }))
             .when(user, |r| {
                 r.px_4()
-                    .py_3()
+                    .py(px(10.))
                     .rounded(px(16.))
-                    .bg(self.surface(colors.hover, 0.86))
+                    .rounded_tr(px(4.))
+                    .border_1()
+                    .border_color(rgb(colors.border).alpha(0.55))
+                    .bg(self.surface(colors.button_hover, 0.94))
             })
             .when(tool, |r| {
                 r.px_1().rounded_md().when(expanded, |r| {
@@ -2346,24 +2393,46 @@ impl Desktop {
                     colors.border
                 }));
         }
-        if assistant {
-            content = content.child(self.reply_footer(index, &entry, body, cx));
+        let user_group = SharedString::from(format!("user-msg-{index}"));
+        let row_body: AnyElement = if assistant {
+            content
+                .child(self.reply_footer(index, &entry, body, cx))
+                .into_any_element()
         } else if user {
-            content = content.child(
-                div().mt_1().flex().justify_end().child(
-                    Button::new(("copy-user", index))
-                        .icon(IconName::Copy)
-                        .ghost()
-                        .small()
-                        .size(px(24.))
-                        .accessibility_label("复制消息")
-                        .tooltip("复制消息")
-                        .on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(body.clone()))
-                        }),
-                ),
-            );
-        }
+            div()
+                .group(user_group.clone())
+                .max_w(relative(0.85))
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .items_end()
+                .child(content)
+                .child(
+                    div()
+                        .mt(px(2.))
+                        .h(px(20.))
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .opacity(0.)
+                        .group_hover(user_group, |s| s.opacity(1.))
+                        .child(
+                            Button::new(("copy-user", index))
+                                .icon(IconName::Copy)
+                                .ghost()
+                                .small()
+                                .size(px(20.))
+                                .accessibility_label("复制消息")
+                                .tooltip("复制消息")
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(body.clone()))
+                                }),
+                        ),
+                )
+                .into_any_element()
+        } else {
+            content.into_any_element()
+        };
         div()
             .id(SharedString::from(key))
             .w_full()
@@ -2380,7 +2449,7 @@ impl Desktop {
                 self.content_column()
                     .flex()
                     .when(user, |r| r.justify_end())
-                    .child(content),
+                    .child(row_body),
             )
             .child(self.content_column().child(self.turn_summary(index, cx)))
             .into_any_element()
@@ -2968,22 +3037,15 @@ impl Desktop {
             .relative()
             .size_full()
             .overflow_hidden()
-            .bg(
-                rgb(colors.page).alpha(if self.settings.appearance.transparent_window {
-                    0.
-                } else {
-                    1.
-                }),
-            );
-        if let Some(path) = &self.wallpaper {
+            .bg(rgb(colors.page));
+        if let Some(path) = self.wallpaper_display.as_ref().or(self.wallpaper.as_ref()) {
             scene = scene.child(
                 img(path.clone())
                     .absolute()
                     .top_0()
                     .left_0()
                     .size_full()
-                    .object_fit(ObjectFit::Cover)
-                    .opacity(self.settings.appearance.wallpaper_opacity),
+                    .object_fit(ObjectFit::Cover),
             );
         }
         scene

@@ -95,5 +95,40 @@ pub fn install(choice: ThemeChoice, cx: &mut App) {
         c.title_bar = rgb(p.sidebar).into();
         c.title_bar_border = rgb(p.border).into();
         c.caret = rgb(p.text).into();
+        c.table = rgb(p.surface).into();
+        c.table_even = rgb(p.hover).into();
+        c.table_head = rgb(p.hover).into();
+    });
+}
+
+pub fn apply_surface_translucency(choice: ThemeChoice, surface_alpha: f32, cx: &mut App) {
+    let p = Palette::for_theme(choice);
+    let has_wallpaper = surface_alpha < 0.999;
+    let table_alpha = if has_wallpaper {
+        (surface_alpha * 0.72).clamp(0.18, 0.92)
+    } else {
+        1.
+    };
+    let table_even_alpha = if has_wallpaper {
+        (surface_alpha * 0.55).clamp(0.12, 0.85)
+    } else {
+        1.
+    };
+    let table_head_alpha = if has_wallpaper {
+        (surface_alpha * 0.88).clamp(0.24, 0.95)
+    } else {
+        1.
+    };
+    let muted_alpha = if has_wallpaper {
+        (surface_alpha * 0.88).clamp(0.24, 0.95)
+    } else {
+        1.
+    };
+    Theme::update(cx, |theme| {
+        let c = &mut theme.colors;
+        c.muted = rgb(p.surface).alpha(muted_alpha).into();
+        c.table = rgb(p.surface).alpha(table_alpha).into();
+        c.table_even = rgb(p.hover).alpha(table_even_alpha).into();
+        c.table_head = rgb(p.hover).alpha(table_head_alpha).into();
     });
 }

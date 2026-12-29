@@ -7,6 +7,7 @@ impl Desktop {
             self.settings.appearance.theme = choice;
             crate::theme::install(choice, cx);
             crate::theme::apply_fonts(&self.settings.appearance.fonts, cx);
+            self.apply_surface_translucency(cx);
             self.font_styles = font_settings::FontStyles::new(&self.settings.appearance.fonts, cx);
             self.remeasure_chat_views();
         }

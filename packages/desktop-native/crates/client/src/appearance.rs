@@ -8,6 +8,12 @@ use std::{
 };
 
 pub const MAX_WALLPAPER_BYTES: u64 = 20 * 1024 * 1024;
+pub const MIN_BACKGROUND_OPACITY: f32 = 0.2;
+pub const MAX_BACKGROUND_OPACITY: f32 = 1.;
+pub const DEFAULT_BACKGROUND_OPACITY: f32 = 0.75;
+pub const MIN_BACKGROUND_BLUR: f32 = 0.;
+pub const MAX_BACKGROUND_BLUR: f32 = 20.;
+pub const DEFAULT_BACKGROUND_BLUR: f32 = 0.;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -60,6 +66,7 @@ pub struct Appearance {
     pub fonts: crate::typography::FontSettings,
     pub wallpaper: Option<PathBuf>,
     pub background_opacity: f32,
+    pub background_blur: f32,
     pub wallpaper_opacity: f32,
     pub transparent_window: bool,
 }
@@ -70,7 +77,8 @@ impl Default for Appearance {
             content_width: ContentWidth::default(),
             fonts: Default::default(),
             wallpaper: None,
-            background_opacity: 0.75,
+            background_opacity: DEFAULT_BACKGROUND_OPACITY,
+            background_blur: DEFAULT_BACKGROUND_BLUR,
             wallpaper_opacity: 1.,
             transparent_window: false,
         }
@@ -79,15 +87,49 @@ impl Default for Appearance {
 impl Appearance {
     pub fn normalize(&mut self) {
         self.fonts.normalize();
-        self.background_opacity = finite_clamp(self.background_opacity, 0., 1., 0.75);
-        self.wallpaper_opacity = finite_clamp(self.wallpaper_opacity, 0., 1., 1.);
+        self.background_opacity = finite_clamp(
+            self.background_opacity,
+            MIN_BACKGROUND_OPACITY,
+            MAX_BACKGROUND_OPACITY,
+            DEFAULT_BACKGROUND_OPACITY,
+        );
+        self.background_blur = finite_clamp(
+            self.background_blur,
+            MIN_BACKGROUND_BLUR,
+            MAX_BACKGROUND_BLUR,
+            DEFAULT_BACKGROUND_BLUR,
+        )
+        .round();
+        self.wallpaper_opacity = 1.;
+        self.transparent_window = false;
     }
     pub fn backdrop_opacity(&self, has_image: bool) -> f32 {
-        if has_image || self.transparent_window {
-            self.background_opacity
+        if has_image {
+            (0.92 - 0.62 * self.background_opacity).clamp(0.2, 0.92)
         } else {
             1.
         }
+    }
+    /// Extra alpha painted on the sidebar so that composited over `backdrop_opacity`
+    /// it matches the web app's `surfaceSidebar = 0.93 - 0.52 * strength` without
+    /// double-darkening the sidebar.
+    pub fn sidebar_overlay_opacity(&self, has_image: bool) -> f32 {
+        if !has_image {
+            return 1.;
+        }
+        let page = self.backdrop_opacity(true);
+        let target = (0.93 - 0.52 * self.background_opacity).clamp(page, 0.95);
+        ((target - page) / (1. - page).max(0.01)).clamp(0., 1.)
+    }
+    /// Extra alpha for elevated surfaces (composer, markdown tables, code blocks) so that
+    /// composited over `backdrop_opacity` they match the web app's `surface1 = 0.94 - 0.45 * strength`.
+    pub fn surface_overlay_opacity(&self, has_image: bool) -> f32 {
+        if !has_image {
+            return 1.;
+        }
+        let page = self.backdrop_opacity(true);
+        let target = (0.94 - 0.45 * self.background_opacity).clamp(page, 0.96);
+        ((target - page) / (1. - page).max(0.01)).clamp(0., 1.)
     }
 }
 fn finite_clamp(value: f32, min: f32, max: f32, default: f32) -> f32 {
@@ -131,6 +173,47 @@ pub fn import_wallpaper(source: &Path, directory: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Renders and caches a Gaussian-blurred wallpaper variant for frosted-glass background display.
+pub fn render_blurred_wallpaper(source: &Path, blur_px: u32, directory: &Path) -> Result<PathBuf> {
+    let blur_px = blur_px.min(MAX_BACKGROUND_BLUR as u32);
+    if blur_px == 0 {
+        return Ok(source.to_path_buf());
+    }
+    let stem = source
+        .file_stem()
+        .and_then(|v| v.to_str())
+        .unwrap_or("wallpaper");
+    fs::create_dir_all(directory).context("无法创建本机壁纸缓存目录")?;
+    let cached = directory.join(format!("blur-{stem}-{blur_px}.jpg"));
+    if cached.is_file() {
+        return Ok(cached);
+    }
+    let img = image::open(source).context("无法读取壁纸以生成模糊效果")?;
+    let max_dim = 1600u32;
+    let (w, h) = (img.width(), img.height());
+    let (scaled, scale) = if w.max(h) > max_dim {
+        let ratio = max_dim as f32 / w.max(h) as f32;
+        let nw = ((w as f32 * ratio).round() as u32).max(1);
+        let nh = ((h as f32 * ratio).round() as u32).max(1);
+        (
+            img.resize_exact(nw, nh, image::imageops::FilterType::Triangle),
+            ratio,
+        )
+    } else {
+        (img, 1.0)
+    };
+    let sigma = (blur_px as f32 * scale * 1.15).max(0.5);
+    let blurred = image::imageops::fast_blur(&scaled.to_rgba8(), sigma);
+    let rgb = image::DynamicImage::ImageRgba8(blurred).to_rgb8();
+    let tmp = directory.join(format!("blur-{stem}-{blur_px}.{}.tmp.jpg", uuid::Uuid::new_v4()));
+    rgb.save_with_format(&tmp, image::ImageFormat::Jpeg)
+        .context("无法保存模糊壁纸缓存")?;
+    if fs::rename(&tmp, &cached).is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    Ok(cached)
+}
+
 /// Never removes the user's original file or paths outside our dedicated asset directory.
 pub fn remove_managed_wallpaper(path: &Path, directory: &Path) {
     if path.parent() == Some(directory)
@@ -140,6 +223,20 @@ pub fn remove_managed_wallpaper(path: &Path, directory: &Path) {
             .is_some_and(|v| v.starts_with("wallpaper-"))
     {
         let _ = fs::remove_file(path);
+        if let Some(stem) = path.file_stem().and_then(|v| v.to_str()) {
+            let prefix = format!("blur-{stem}-");
+            if let Ok(entries) = fs::read_dir(directory) {
+                for entry in entries.flatten() {
+                    if entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|name| name.starts_with(&prefix))
+                    {
+                        let _ = fs::remove_file(entry.path());
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -174,12 +271,18 @@ mod tests {
         assert_eq!(prefs.fonts, crate::typography::FontSettings::default());
         assert_eq!(prefs.backdrop_opacity(false), 1.);
         prefs.background_opacity = -1.;
+        prefs.background_blur = 42.;
         prefs.wallpaper_opacity = f32::NAN;
-        prefs.normalize();
-        assert_eq!(prefs.background_opacity, 0.);
-        assert_eq!(prefs.wallpaper_opacity, 1.);
         prefs.transparent_window = true;
-        assert_eq!(prefs.backdrop_opacity(false), 0.);
+        prefs.normalize();
+        assert_eq!(prefs.background_opacity, MIN_BACKGROUND_OPACITY);
+        assert_eq!(prefs.background_blur, MAX_BACKGROUND_BLUR);
+        assert_eq!(prefs.wallpaper_opacity, 1.);
+        assert!(!prefs.transparent_window);
+        assert_eq!(prefs.backdrop_opacity(false), 1.);
+        assert!((prefs.backdrop_opacity(true) - (0.92 - 0.62 * MIN_BACKGROUND_OPACITY)).abs() < 1e-4);
+        assert_eq!(prefs.sidebar_overlay_opacity(false), 1.);
+        assert!(prefs.sidebar_overlay_opacity(true) < 0.3);
     }
     #[test]
     fn managed_copy_survives_original_removal_and_rejects_corrupt_image() {
@@ -190,8 +293,12 @@ mod tests {
         fs::create_dir_all(&base).unwrap();
         let source = base.join("original.png");
         let assets = base.join("assets");
-        image::DynamicImage::new_rgb8(2, 2).save(&source).unwrap();
+        image::DynamicImage::new_rgb8(4, 4).save(&source).unwrap();
         let imported = import_wallpaper(&source, &assets).unwrap();
+        let blurred = render_blurred_wallpaper(&imported, 8, &assets).unwrap();
+        assert!(blurred.is_file());
+        assert_ne!(blurred, imported);
+        assert_eq!(render_blurred_wallpaper(&imported, 0, &assets).unwrap(), imported);
         remove_managed_wallpaper(&source, &assets);
         assert!(source.exists());
         fs::remove_file(&source).unwrap();
@@ -199,6 +306,7 @@ mod tests {
         assert!(image_extension(b"broken image").is_err());
         remove_managed_wallpaper(&imported, &assets);
         assert!(!imported.exists());
+        assert!(!blurred.exists());
         fs::remove_dir(assets).unwrap();
         fs::remove_dir(base).unwrap();
     }
