@@ -280,7 +280,24 @@ async fn collect_usage_stream(
     })
     .await
     .context("额度查询超时")??;
+    sort_sources(&mut sources);
     Ok(UsageSnapshot { sources })
+}
+
+fn sort_sources(sources: &mut [UsageSourceSummary]) {
+    sources.sort_by(|a, b| {
+        a.label
+            .to_ascii_lowercase()
+            .cmp(&b.label.to_ascii_lowercase())
+            .then_with(|| a.label.cmp(&b.label))
+            .then_with(|| {
+                a.account_label
+                    .to_ascii_lowercase()
+                    .cmp(&b.account_label.to_ascii_lowercase())
+            })
+            .then_with(|| a.id.to_ascii_lowercase().cmp(&b.id.to_ascii_lowercase()))
+            .then_with(|| a.id.cmp(&b.id))
+    });
 }
 
 async fn load_summary_inner(
@@ -332,12 +349,58 @@ pub async fn load_legacy_summary(rpc: &crate::transport::Rpc) -> Result<UsageSna
             });
         }
     }
+    sort_sources(&mut sources);
     Ok(UsageSnapshot { sources })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sort_sources_orders_alphabetically_regardless_of_arrival_order() {
+        let mut sources = vec![
+            UsageSourceSummary {
+                id: "opencode-go".into(),
+                label: "OpenCode Go".into(),
+                has_error: false,
+                needs_manual_refresh: false,
+                error_message: String::new(),
+                windows: Vec::new(),
+                detail_windows: Vec::new(),
+                balances: Vec::new(),
+                plan_label: String::new(),
+                account_label: String::new(),
+            },
+            UsageSourceSummary {
+                id: "codex".into(),
+                label: "Codex".into(),
+                has_error: false,
+                needs_manual_refresh: false,
+                error_message: String::new(),
+                windows: Vec::new(),
+                detail_windows: Vec::new(),
+                balances: Vec::new(),
+                plan_label: String::new(),
+                account_label: "b@example.com".into(),
+            },
+            UsageSourceSummary {
+                id: "antigravity".into(),
+                label: "Antigravity".into(),
+                has_error: false,
+                needs_manual_refresh: false,
+                error_message: String::new(),
+                windows: Vec::new(),
+                detail_windows: Vec::new(),
+                balances: Vec::new(),
+                plan_label: String::new(),
+                account_label: String::new(),
+            },
+        ];
+        sort_sources(&mut sources);
+        let labels: Vec<&str> = sources.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(labels, vec!["Antigravity", "Codex", "OpenCode Go"]);
+    }
 
     #[test]
     fn source_from_available_report_keeps_summary_shape() {
