@@ -1033,6 +1033,75 @@ impl Desktop {
             )
             .into_any_element()
     }
+    fn todo_track_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.active_draft().is_some() {
+            return div().into_any_element();
+        }
+        let items = latest_todo_items(&self.state.timeline.entries);
+        if items.is_empty() {
+            return div().into_any_element();
+        }
+        let colors = *palette(cx);
+        let completed = items.iter().filter(|i| i.completed).count();
+        let total = items.len();
+        let label = format!("{completed}/{total} 项任务");
+        let open = self.todo_panel_open;
+        let mut container = self.content_column().mb_2().flex().flex_col().gap_2();
+        if open {
+            container = container.child(
+                div()
+                    .id("composer-todo-panel")
+                    .w_full()
+                    .max_w(px(460.))
+                    .max_h(px(280.))
+                    .overflow_y_scroll()
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(rgb(colors.border))
+                    .bg(self.surface(colors.surface, 0.98))
+                    .shadow_md()
+                    .p_3()
+                    .text_sm()
+                    .line_height(relative(1.5))
+                    .child(render_todo_list(&items, colors)),
+            );
+        }
+        container
+            .child(
+                div().flex().items_center().child(
+                    div()
+                        .id("composer-todo-pill")
+                        .px_3()
+                        .py_1()
+                        .rounded(px(10.))
+                        .border_1()
+                        .border_color(rgb(if open { colors.accent } else { colors.border }))
+                        .bg(self.surface(colors.surface, 0.92))
+                        .hover(move |s| s.bg(rgb(colors.hover)))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_xs()
+                        .text_color(rgb(colors.text))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.todo_panel_open = !this.todo_panel_open;
+                            cx.notify();
+                        }))
+                        .child(label)
+                        .child(
+                            Icon::new(if open {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronUp
+                            })
+                            .size(px(12.))
+                            .text_color(rgb(colors.muted)),
+                        ),
+                ),
+            )
+            .into_any_element()
+    }
     fn composer_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let colors = *palette(cx);
         let a = self.current_agent();
@@ -1075,6 +1144,7 @@ impl Desktop {
             .flex_col()
             .items_center()
             .child(self.completion_popup(cx))
+            .child(self.todo_track_view(cx))
             .child(
                 self.content_column()
                     .id("composer-box")

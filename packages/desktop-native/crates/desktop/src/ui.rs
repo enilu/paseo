@@ -132,6 +132,7 @@ pub struct Desktop {
     expanded_turns: HashSet<String>,
     folded_turns: chat_preferences::FoldedTurns,
     compactions: compaction::Rows,
+    todo_panel_open: bool,
     outline_requested: Option<(String, String, u64)>,
     outline_jump: Option<(String, u64)>,
     outline_viewport_start: usize,
@@ -782,6 +783,7 @@ impl Desktop {
             expanded_turns: HashSet::new(),
             folded_turns: Default::default(),
             compactions: Default::default(),
+            todo_panel_open: false,
             outline_requested: None,
             outline_jump: None,
             outline_viewport_start: usize::MAX,
@@ -2569,6 +2571,7 @@ impl Desktop {
         timeline.revision = 1;
         self.state.timeline = Arc::new(timeline);
         self.compactions = Default::default();
+        self.todo_panel_open = false;
         self.state.active_agent = "offline-stress".into();
         self.list.reset(10000);
         self.follow_latest();
@@ -3002,13 +3005,24 @@ impl Desktop {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct TodoItem {
-    text: String,
-    completed: bool,
-    in_progress: bool,
+pub(super) struct TodoItem {
+    pub(super) text: String,
+    pub(super) completed: bool,
+    pub(super) in_progress: bool,
 }
 
-fn parse_todo_items(item: &Value) -> Vec<TodoItem> {
+pub(super) fn latest_todo_items(
+    entries: &[Arc<paseo_native_protocol::TimelineEntry>],
+) -> Vec<TodoItem> {
+    entries
+        .iter()
+        .rev()
+        .find(|entry| text(&entry.item, "type") == "todo")
+        .map(|entry| parse_todo_items(&entry.item))
+        .unwrap_or_default()
+}
+
+pub(super) fn parse_todo_items(item: &Value) -> Vec<TodoItem> {
     item.get("items")
         .and_then(Value::as_array)
         .map(|items| {
@@ -3071,7 +3085,7 @@ fn format_todo_markdown(items: &[TodoItem]) -> String {
         .join("\n")
 }
 
-fn render_todo_list(items: &[TodoItem], colors: Palette) -> AnyElement {
+pub(super) fn render_todo_list(items: &[TodoItem], colors: Palette) -> AnyElement {
     if items.is_empty() {
         return div()
             .px_2()
@@ -3110,6 +3124,7 @@ fn render_todo_list(items: &[TodoItem], colors: Palette) -> AnyElement {
                         .flex_1()
                         .min_w_0()
                         .text_color(rgb(text_color))
+                        .when(item.completed, |d| d.line_through())
                         .child(item.text.clone()),
                 )
         }))
@@ -3118,8 +3133,53 @@ fn render_todo_list(items: &[TodoItem], colors: Palette) -> AnyElement {
 
 #[cfg(test)]
 mod todo_tests {
-    use super::{TodoItem, format_todo_markdown, format_todo_title, parse_todo_items};
-    use paseo_native_protocol::json;
+    use super::{
+        TodoItem, format_todo_markdown, format_todo_title, latest_todo_items, parse_todo_items,
+    };
+    use paseo_native_protocol::{TimelineEntry, json};
+    use std::sync::Arc;
+
+    #[test]
+    fn latest_todo_items_uses_most_recent_todo_entry() {
+        let entries = vec![
+            Arc::new(TimelineEntry {
+                item: json!({
+                    "type": "todo",
+                    "items": [{ "text": "旧任务", "completed": false, "status": "in_progress" }]
+                }),
+                seq_start: 1,
+                seq_end: 1,
+                timestamp: String::new(),
+                turn_id: None,
+            }),
+            Arc::new(TimelineEntry {
+                item: json!({ "type": "assistant_message", "text": "working" }),
+                seq_start: 2,
+                seq_end: 2,
+                timestamp: String::new(),
+                turn_id: None,
+            }),
+            Arc::new(TimelineEntry {
+                item: json!({
+                    "type": "todo",
+                    "items": [
+                        { "text": "任务一", "completed": true, "status": "completed" },
+                        { "text": "任务二", "completed": false, "status": "in_progress" }
+                    ]
+                }),
+                seq_start: 3,
+                seq_end: 3,
+                timestamp: String::new(),
+                turn_id: None,
+            }),
+        ];
+        let latest = latest_todo_items(&entries);
+        assert_eq!(latest.len(), 2);
+        assert_eq!(latest[0].text, "任务一");
+        assert!(latest[0].completed);
+        assert_eq!(latest[1].text, "任务二");
+        assert!(latest[1].in_progress);
+    }
 
     #[test]
     fn parses_and_formats_todo_items_compactly() {
