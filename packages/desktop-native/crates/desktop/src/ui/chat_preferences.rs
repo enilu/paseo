@@ -34,11 +34,251 @@ pub(super) fn details_open(
         _ => chat.display == ChatDisplay::Full,
     })
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct FoldSummary {
+    pub key: String,
+    pub steps: usize,
+    pub tools: usize,
+    pub label: String,
+}
+
 #[derive(Default)]
 pub(super) struct FoldedTurns {
     pub hidden: HashSet<usize>,
-    pub summaries: HashMap<usize, (String, usize, usize)>,
+    pub summaries: HashMap<usize, FoldSummary>,
 }
+
+fn tool_file_path(item: &Value) -> Option<&str> {
+    let detail = &item["detail"];
+    for key in ["filePath", "path", "file_path"] {
+        let value = text(detail, key);
+        if !value.is_empty() {
+            return Some(value);
+        }
+    }
+    let input = &item["input"];
+    for key in ["Path", "path", "filePath", "file_path", "TargetFile", "target_file"] {
+        let value = text(input, key);
+        if !value.is_empty() {
+            return Some(value);
+        }
+    }
+    None
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ToolCategory {
+    Edit,
+    Command,
+    Read,
+    Search,
+    Other,
+}
+
+pub(super) fn classify_tool_call(item: &Value) -> ToolCategory {
+    match text(&item["detail"], "type") {
+        "edit" | "write" => return ToolCategory::Edit,
+        "shell" => return ToolCategory::Command,
+        "read" => return ToolCategory::Read,
+        "search" => return ToolCategory::Search,
+        _ => {}
+    }
+    let name = text(item, "name").trim().to_ascii_lowercase();
+    if matches!(
+        name.as_str(),
+        "shell" | "bash" | "exec" | "run_command" | "terminal"
+    ) || name.contains("command")
+    {
+        ToolCategory::Command
+    } else if name.contains("edit")
+        || name.contains("write")
+        || name.contains("patch")
+        || name.contains("replace")
+    {
+        ToolCategory::Edit
+    } else if name.contains("read") || name.contains("view_file") || name.contains("get_file") {
+        ToolCategory::Read
+    } else if name.contains("search")
+        || name.contains("grep")
+        || name.contains("find")
+        || name.contains("glob")
+        || name.contains("list_dir")
+    {
+        ToolCategory::Search
+    } else {
+        ToolCategory::Other
+    }
+}
+
+pub(super) fn format_single_tool_title(item: &Value) -> String {
+    let category = classify_tool_call(item);
+    let base = tool_file_path(item)
+        .and_then(|p| p.rsplit(['/', '\\']).next())
+        .filter(|s| !s.is_empty());
+    let action = match category {
+        ToolCategory::Read => match base {
+            Some(file) => format!("读取 {file}"),
+            None => "读取了 1 个文件".to_string(),
+        },
+        ToolCategory::Edit => match base {
+            Some(file) => format!("编辑 {file}"),
+            None => "编辑了 1 个文件".to_string(),
+        },
+        ToolCategory::Command => {
+            let cmd = text(&item["detail"], "command").trim();
+            if !cmd.is_empty() {
+                let short: String = cmd.chars().take(48).collect();
+                if cmd.chars().count() > 48 {
+                    format!("运行 {short}…")
+                } else {
+                    format!("运行 {short}")
+                }
+            } else {
+                "运行了 1 个命令".to_string()
+            }
+        }
+        ToolCategory::Search => "搜索了 1 次".to_string(),
+        ToolCategory::Other => {
+            let name = text(item, "name");
+            if name.is_empty() {
+                "工具调用".to_string()
+            } else {
+                name.to_string()
+            }
+        }
+    };
+    match text(item, "status") {
+        "completed" | "" => action,
+        "running" | "executing" => format!("{action} · 进行中"),
+        "failed" => format!("{action} · 失败"),
+        "pending" => format!("{action} · 等待中"),
+        "cancelled" => format!("{action} · 已取消"),
+        other => format!("{action} · {other}"),
+    }
+}
+
+fn join_zh_parts(parts: &[String]) -> String {
+    match parts.len() {
+        0 => String::new(),
+        1 => parts[0].clone(),
+        2 => format!("{} 并 {}", parts[0], parts[1]),
+        _ => format!("{}，并 {}", parts[..parts.len() - 1].join("，"), parts[parts.len() - 1]),
+    }
+}
+
+pub(super) fn summarize_work_entries<'a>(
+    entries: impl IntoIterator<Item = &'a TimelineEntry>,
+) -> String {
+    let mut edited_paths = HashSet::new();
+    let mut edited_unnamed = 0usize;
+    let mut read_paths = HashSet::new();
+    let mut read_unnamed = 0usize;
+    let mut command_count = 0usize;
+    let mut search_count = 0usize;
+    let mut other_count = 0usize;
+    let mut thought_count = 0usize;
+    let mut total_steps = 0usize;
+
+    for entry in entries {
+        total_steps += 1;
+        match text(&entry.item, "type") {
+            "reasoning" => thought_count += 1,
+            "tool_call" => match classify_tool_call(&entry.item) {
+                ToolCategory::Edit => match tool_file_path(&entry.item) {
+                    Some(path) => {
+                        edited_paths.insert(path.to_string());
+                    }
+                    None => edited_unnamed += 1,
+                },
+                ToolCategory::Command => command_count += 1,
+                ToolCategory::Read => match tool_file_path(&entry.item) {
+                    Some(path) => {
+                        read_paths.insert(path.to_string());
+                    }
+                    None => read_unnamed += 1,
+                },
+                ToolCategory::Search => search_count += 1,
+                ToolCategory::Other => other_count += 1,
+            },
+            _ => {}
+        }
+    }
+
+    let edited_count = edited_paths.len() + edited_unnamed;
+    let read_count = read_paths.len() + read_unnamed;
+    let mut parts = Vec::new();
+    if edited_count > 0 {
+        parts.push(format!("编辑了 {edited_count} 个文件"));
+    }
+    if command_count > 0 {
+        parts.push(format!("运行了 {command_count} 个命令"));
+    }
+    if read_count > 0 {
+        parts.push(format!("读取了 {read_count} 个文件"));
+    }
+    if search_count > 0 {
+        parts.push(format!("搜索了 {search_count} 次"));
+    }
+    if other_count > 0 {
+        parts.push(format!("使用了 {other_count} 个其他工具"));
+    }
+    if !parts.is_empty() {
+        return join_zh_parts(&parts);
+    }
+    if thought_count > 0 {
+        return "已思考".to_string();
+    }
+    format!("工作过程 · {total_steps} 步")
+}
+
+fn fold_consecutive_tool_runs(
+    entries: &[Arc<TimelineEntry>],
+    expanded: &HashSet<String>,
+    result: &mut FoldedTurns,
+) {
+    let mut index = 0;
+    while index < entries.len() {
+        if result.hidden.contains(&index) || result.summaries.contains_key(&index) {
+            index += 1;
+            continue;
+        }
+        if !matches!(text(&entries[index].item, "type"), "tool_call" | "reasoning") {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        let mut tools = 0usize;
+        while index < entries.len()
+            && !result.hidden.contains(&index)
+            && !result.summaries.contains_key(&index)
+            && matches!(text(&entries[index].item, "type"), "tool_call" | "reasoning")
+        {
+            if text(&entries[index].item, "type") == "tool_call" {
+                tools += 1;
+            }
+            index += 1;
+        }
+        let count = index - start;
+        if count < 2 || tools == 0 {
+            continue;
+        }
+        let key = entries[start].key();
+        let label = summarize_work_entries(entries[start..index].iter().map(|e| e.as_ref()));
+        result.summaries.insert(
+            start,
+            FoldSummary {
+                key: key.clone(),
+                steps: count,
+                tools,
+                label,
+            },
+        );
+        if !expanded.contains(&key) {
+            result.hidden.extend((start + 1)..index);
+        }
+    }
+}
+
 pub(super) fn fold_turns(
     entries: &[Arc<TimelineEntry>],
     active: bool,
@@ -95,9 +335,16 @@ pub(super) fn fold_turns(
             let fold_active_tools = !completed && tools >= 4;
             if !work.is_empty() && (reply.is_some() && completed || fold_active_tools) {
                 let key = entries[start].key();
-                result
-                    .summaries
-                    .insert(start, (key.clone(), work.len(), tools));
+                let label = summarize_work_entries(work.iter().map(|&i| entries[i].as_ref()));
+                result.summaries.insert(
+                    start,
+                    FoldSummary {
+                        key: key.clone(),
+                        steps: work.len(),
+                        tools,
+                        label,
+                    },
+                );
                 if !expanded.contains(&key) {
                     if fold_active_tools {
                         result
@@ -111,45 +358,17 @@ pub(super) fn fold_turns(
         }
         start = end;
     }
+    fold_consecutive_tool_runs(entries, expanded, &mut result);
     result
 }
 
 pub(super) fn fold_shell_calls(
     entries: &[Arc<TimelineEntry>],
     expanded: &HashSet<String>,
-    active: bool,
+    _active: bool,
 ) -> FoldedTurns {
     let mut result = FoldedTurns::default();
-    let mut index = 0;
-    while index < entries.len() {
-        let is_shell = text(&entries[index].item, "type") == "tool_call"
-            && text(&entries[index].item, "name") == "shell";
-        if !is_shell {
-            index += 1;
-            continue;
-        }
-        let start = index;
-        while index < entries.len()
-            && text(&entries[index].item, "type") == "tool_call"
-            && text(&entries[index].item, "name") == "shell"
-        {
-            index += 1;
-        }
-        let count = index - start;
-        if count < 2 {
-            continue;
-        }
-        let key = entries[start].key();
-        result.summaries.insert(start, (key.clone(), count, count));
-        if !expanded.contains(&key) {
-            let last_visible = if active {
-                index.saturating_sub(1)
-            } else {
-                index
-            };
-            result.hidden.extend((start + 1)..last_visible);
-        }
-    }
+    fold_consecutive_tool_runs(entries, expanded, &mut result);
     result
 }
 
@@ -439,16 +658,15 @@ impl Desktop {
             .into_any_element()
     }
     pub(super) fn turn_summary(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some((key, steps, tools)) = self.folded_turns.summaries.get(&index) else {
+        let Some(summary) = self.folded_turns.summaries.get(&index) else {
             return div().into_any_element();
         };
-        let key = key.clone();
+        let key = summary.key.clone();
+        let label = summary.label.clone();
         let open = self.expanded_turns.contains(&key);
-        let shell_summary = self.state.timeline.entries.get(index).is_some_and(|entry| {
-            text(&entry.item, "type") == "tool_call" && text(&entry.item, "name") == "shell"
-        });
+        let colors = *palette(cx);
         div()
-            .mt_2()
+            .mt_1()
             .child(
                 Button::new(("turn-summary", index))
                     .ghost()
@@ -458,11 +676,8 @@ impl Desktop {
                     } else {
                         IconName::ChevronRight
                     })
-                    .label(if shell_summary {
-                        format!("Shell 调用 · {tools} 次")
-                    } else {
-                        format!("工作过程 · {steps} 步 · {tools} 次工具调用")
-                    })
+                    .label(label)
+                    .text_color(rgb(colors.muted))
                     .accessibility_label(if open {
                         "收起工作过程"
                     } else {
@@ -572,19 +787,21 @@ mod tests {
         let folded = fold_turns(&entries, true, &HashSet::new());
         assert_eq!(folded.hidden, HashSet::from([1, 2, 3]));
         assert_eq!(
-            folded.summaries.get(&0).map(|(_, _, tools)| *tools),
+            folded.summaries.get(&0).map(|summary| summary.tools),
             Some(4)
         );
     }
     #[test]
-    fn collapses_only_adjacent_shell_calls() {
+    fn collapses_consecutive_mixed_tool_calls_with_overview_label() {
         let entries = [
             ("assistant_message", "reply", ""),
-            ("tool_call", "shell", "one"),
-            ("tool_call", "shell", "two"),
-            ("tool_call", "apply_patch", "patch"),
-            ("tool_call", "shell", "three"),
-            ("tool_call", "shell", "four"),
+            ("tool_call", "read_file", "r1"),
+            ("tool_call", "read_file", "r2"),
+            ("tool_call", "edit_file", "e1"),
+            ("tool_call", "run_command", "c1"),
+            ("todo", "", "t1"),
+            ("tool_call", "read_file", "r3"),
+            ("tool_call", "read_file", "r4"),
         ]
         .iter()
         .enumerate()
@@ -599,9 +816,15 @@ mod tests {
         })
         .collect::<Vec<_>>();
         let folded = fold_shell_calls(&entries, &HashSet::new(), false);
-        assert_eq!(folded.hidden, HashSet::from([2, 5]));
-        assert!(folded.summaries.contains_key(&1));
-        assert!(folded.summaries.contains_key(&4));
+        assert_eq!(folded.hidden, HashSet::from([2, 3, 4, 7]));
+        assert_eq!(
+            folded.summaries.get(&1).map(|s| s.label.as_str()),
+            Some("编辑了 1 个文件，运行了 1 个命令，并 读取了 2 个文件")
+        );
+        assert_eq!(
+            folded.summaries.get(&6).map(|s| s.label.as_str()),
+            Some("读取了 2 个文件")
+        );
         assert_eq!(
             fold_for_display(
                 &entries,

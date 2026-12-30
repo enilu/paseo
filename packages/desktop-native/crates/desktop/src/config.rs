@@ -243,7 +243,7 @@ mod tests {
         settings.appearance.fonts.content_font_size = 19.;
         settings.appearance.wallpaper = Some(PathBuf::from("background.png"));
         settings.appearance.background_opacity = 0.6;
-        settings.appearance.transparent_window = true;
+        settings.appearance.background_blur = 8.0;
         let mut expected = settings.appearance.clone();
         for theme in [ThemeChoice::Dark, ThemeChoice::Light, ThemeChoice::Dark] {
             settings.appearance.theme = theme;

@@ -2197,15 +2197,14 @@ impl Desktop {
         {
             return marker;
         }
-        if kind == "tool_call"
-            && self.folded_turns.summaries.contains_key(&index)
-            && !self.expanded_turns.contains(&key)
-        {
+        let tool_group_anchor =
+            matches!(kind, "tool_call" | "reasoning") && self.folded_turns.summaries.contains_key(&index);
+        if tool_group_anchor && !self.expanded_turns.contains(&key) {
             return div()
                 .id(SharedString::from(key))
                 .w_full()
                 .px(self.chat_gutter())
-                .py_1()
+                .py(px(1.))
                 .flex()
                 .justify_center()
                 .child(self.content_column().child(self.turn_summary(index, cx)))
@@ -2259,86 +2258,134 @@ impl Desktop {
             content = content.child(self.message_images(&entry.item, cx));
             content = content.child(self.message_attachments(colors, &entry.item, &key));
         }
+        if tool_group_anchor {
+            content = content.child(self.turn_summary(index, cx));
+        }
         if !user && !assistant {
-            let title = if kind == "reasoning" {
-                "思考过程".into()
-            } else if todo {
-                format_todo_title(&todo_items)
-            } else if tool {
-                format!(
-                    "{} · {}",
-                    text(&entry.item, "name"),
-                    match text(&entry.item, "status") {
-                        "completed" => "完成",
-                        "running" => "进行中",
-                        "failed" => "失败",
-                        "pending" => "等待中",
-                        "cancelled" => "已取消",
-                        other => other,
-                    }
-                )
+            let todo_diffs = if todo {
+                todo_activity_diff(&self.state.timeline.entries, index, &todo_items)
             } else {
-                kind.to_string()
+                Vec::new()
             };
-            let toggle = key.clone();
-            let copy = if todo {
-                format_todo_markdown(&todo_items)
+            if todo && !todo_diffs.is_empty() && !expanded {
+                let toggle = key.clone();
+                content = content.child(
+                    div()
+                        .id(("todo-activity", index))
+                        .cursor_pointer()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .py(px(2.))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.detail_overrides.insert(toggle.clone(), true);
+                            this.list.remeasure_items(index..index + 1);
+                            cx.notify();
+                        }))
+                        .children(todo_diffs.into_iter().map(|line| {
+                            let (glyph, action, glyph_color) = match line.kind {
+                                TodoActivityKind::Added => ("+", "已添加", colors.muted),
+                                TodoActivityKind::Completed => ("✓", "已完成", colors.success),
+                                TodoActivityKind::Started => ("◉", "已开始", colors.accent),
+                            };
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .line_height(rems(18. / 14.))
+                                .child(
+                                    div()
+                                        .w(px(14.))
+                                        .flex_shrink_0()
+                                        .text_color(rgb(glyph_color))
+                                        .child(glyph),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_color(rgb(colors.muted))
+                                        .child(action),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(rgb(colors.text).alpha(0.85))
+                                        .child(line.text),
+                                )
+                        })),
+                );
             } else {
-                body.clone()
-            };
-            content = content.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .line_height(rems(18. / 14.))
-                    .when(!tool || expanded, |r| r.mb(px(6.)))
-                    .when(tool, |r| {
-                        r.child(
-                            Button::new(("expand", index))
-                                .icon(if expanded {
-                                    IconName::ChevronDown
-                                } else {
-                                    IconName::ChevronRight
-                                })
-                                .ghost()
-                                .small()
-                                .size(px(20.))
-                                .accessibility_label(if expanded {
-                                    "收起详情"
-                                } else {
-                                    "展开详情"
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.detail_overrides.insert(toggle.clone(), !expanded);
-                                    this.list.remeasure_items(index..index + 1);
-                                    cx.notify();
-                                })),
+                let title = if kind == "reasoning" {
+                    "思考过程".into()
+                } else if todo {
+                    format_todo_title(&todo_items)
+                } else if tool {
+                    chat_preferences::format_single_tool_title(&entry.item)
+                } else {
+                    kind.to_string()
+                };
+                let toggle = key.clone();
+                let copy = if todo {
+                    format_todo_markdown(&todo_items)
+                } else {
+                    body.clone()
+                };
+                content = content.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .line_height(rems(18. / 14.))
+                        .when(!tool || expanded, |r| r.mb(px(6.)))
+                        .when(tool, |r| {
+                            r.child(
+                                Button::new(("expand", index))
+                                    .icon(if expanded {
+                                        IconName::ChevronDown
+                                    } else {
+                                        IconName::ChevronRight
+                                    })
+                                    .ghost()
+                                    .small()
+                                    .size(px(20.))
+                                    .accessibility_label(if expanded {
+                                        "收起详情"
+                                    } else {
+                                        "展开详情"
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.detail_overrides.insert(toggle.clone(), !expanded);
+                                        this.list.remeasure_items(index..index + 1);
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(rems(1.))
+                                .text_color(rgb(colors.muted))
+                                .child(title),
                         )
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(rems(1.))
-                            .text_color(rgb(colors.muted))
-                            .child(title),
-                    )
-                    .when(!tool || expanded, |row| {
-                        row.child(
-                            Button::new(("copy", index))
-                                .icon(IconName::Copy)
-                                .ghost()
-                                .small()
-                                .size(px(20.))
-                                .accessibility_label("复制消息")
-                                .tooltip("复制消息")
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
-                                }),
-                        )
-                    }),
-            );
+                        .when(!tool || expanded, |row| {
+                            row.child(
+                                Button::new(("copy", index))
+                                    .icon(IconName::Copy)
+                                    .ghost()
+                                    .small()
+                                    .size(px(20.))
+                                    .accessibility_label("复制消息")
+                                    .tooltip("复制消息")
+                                    .on_click(move |_, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                                    }),
+                            )
+                        }),
+                );
+            }
         }
         if todo && expanded {
             content = content.child(render_todo_list(&todo_items, colors));
@@ -3160,6 +3207,75 @@ fn format_todo_title(items: &[TodoItem]) -> String {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TodoActivityKind {
+    Added,
+    Completed,
+    Started,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TodoActivityLine {
+    kind: TodoActivityKind,
+    text: String,
+}
+
+fn todo_activity_diff(
+    entries: &[Arc<paseo_native_protocol::TimelineEntry>],
+    index: usize,
+    current: &[TodoItem],
+) -> Vec<TodoActivityLine> {
+    if current.is_empty() {
+        return Vec::new();
+    }
+    let previous = entries[..index]
+        .iter()
+        .rev()
+        .take_while(|e| !matches!(text(&e.item, "type"), "user_message" | "provider_switch"))
+        .find(|e| text(&e.item, "type") == "todo")
+        .map(|e| parse_todo_items(&e.item))
+        .unwrap_or_default();
+
+    let mut lines = Vec::new();
+    if previous.is_empty() {
+        for item in current {
+            let kind = if item.completed {
+                TodoActivityKind::Completed
+            } else {
+                TodoActivityKind::Added
+            };
+            lines.push(TodoActivityLine {
+                kind,
+                text: item.text.clone(),
+            });
+        }
+        return lines;
+    }
+
+    for item in current {
+        match previous.iter().find(|p| p.text == item.text) {
+            None => lines.push(TodoActivityLine {
+                kind: TodoActivityKind::Added,
+                text: item.text.clone(),
+            }),
+            Some(prev) => {
+                if item.completed && !prev.completed {
+                    lines.push(TodoActivityLine {
+                        kind: TodoActivityKind::Completed,
+                        text: item.text.clone(),
+                    });
+                } else if item.in_progress && !prev.in_progress {
+                    lines.push(TodoActivityLine {
+                        kind: TodoActivityKind::Started,
+                        text: item.text.clone(),
+                    });
+                }
+            }
+        }
+    }
+    lines
+}
+
 fn format_todo_markdown(items: &[TodoItem]) -> String {
     if items.is_empty() {
         return String::new();
@@ -3301,6 +3417,66 @@ mod todo_tests {
             turn_id: None,
         });
         assert!(latest_todo_items(&[completed_todo, next_user]).is_empty());
+    }
+
+    #[test]
+    fn todo_activity_diff_emits_added_completed_and_started_lines() {
+        use super::{TodoActivityKind, TodoActivityLine, todo_activity_diff};
+        let first = Arc::new(TimelineEntry {
+            item: json!({
+                "type": "todo",
+                "items": [
+                    { "text": "任务A", "completed": false, "status": "in_progress" },
+                    { "text": "任务B", "completed": false, "status": "pending" }
+                ]
+            }),
+            seq_start: 1,
+            seq_end: 1,
+            timestamp: String::new(),
+            turn_id: None,
+        });
+        let second = Arc::new(TimelineEntry {
+            item: json!({
+                "type": "todo",
+                "items": [
+                    { "text": "任务A", "completed": true, "status": "completed" },
+                    { "text": "任务B", "completed": false, "status": "in_progress" }
+                ]
+            }),
+            seq_start: 2,
+            seq_end: 2,
+            timestamp: String::new(),
+            turn_id: None,
+        });
+        let entries = vec![first, second];
+        let first_items = parse_todo_items(&entries[0].item);
+        let second_items = parse_todo_items(&entries[1].item);
+        assert_eq!(
+            todo_activity_diff(&entries, 0, &first_items),
+            vec![
+                TodoActivityLine {
+                    kind: TodoActivityKind::Added,
+                    text: "任务A".into(),
+                },
+                TodoActivityLine {
+                    kind: TodoActivityKind::Added,
+                    text: "任务B".into(),
+                },
+            ]
+        );
+        assert_eq!(
+            todo_activity_diff(&entries, 1, &second_items),
+            vec![
+                TodoActivityLine {
+                    kind: TodoActivityKind::Completed,
+                    text: "任务A".into(),
+                },
+                TodoActivityLine {
+                    kind: TodoActivityKind::Started,
+                    text: "任务B".into(),
+                },
+            ]
+        );
     }
 
     #[test]

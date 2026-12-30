@@ -286,14 +286,14 @@ impl Desktop {
         // If the matched row is hidden inside a collapsed turn/shell summary,
         // expand that summary so the user can actually see the match.
         if self.folded_turns.hidden.contains(&row_index) {
-            if let Some((_, (key, _, _))) = self
+            if let Some((_, summary)) = self
                 .folded_turns
                 .summaries
                 .iter()
                 .filter(|(start, _)| **start < row_index)
                 .max_by_key(|(start, _)| **start)
             {
-                self.expanded_turns.insert(key.clone());
+                self.expanded_turns.insert(summary.key.clone());
                 self.refresh_chat_layout(cx);
             }
         }
