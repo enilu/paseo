@@ -167,8 +167,10 @@ impl Desktop {
         if was_active {
             self.leave_fork_draft(window, cx);
         }
-        self.clear_images(&draft_key(&self.settings.endpoint, id));
-        self.clear_attachments(&draft_key(&self.settings.endpoint, id));
+        let key = draft_key(&self.settings.endpoint, id);
+        self.clear_images(&key);
+        self.clear_attachments(&key);
+        self.pasted_texts.remove(&key);
         self.fork_drafts.retain(|d| d.id != id);
         if was_active && !self.open_tabs.contains(&self.state.active_agent) {
             if let Some(next) = self.open_tabs.first().cloned() {
@@ -466,8 +468,12 @@ impl Desktop {
         let Some(d) = self.active_draft().cloned() else {
             return;
         };
+        let pasted = self.current_pasted_texts();
+        let prompt = composer_assist::combine_with_pasted_texts(&d.prompt, &pasted);
         if !d.ready_to_send(
-            !self.current_images().is_empty() || !self.current_attachments().is_empty(),
+            !self.current_images().is_empty()
+                || !self.current_attachments().is_empty()
+                || !pasted.is_empty(),
         ) || self.images_busy()
             || self.attachments_uploading()
         {
@@ -492,7 +498,7 @@ impl Desktop {
             new_workspace: d.new_workspace,
             worktree: d.worktree,
             branch: d.branch.clone(),
-            prompt: d.prompt.clone(),
+            prompt: prompt.clone(),
             model: text(&d.setup, "model").into(),
             mode: text(&d.setup, "currentModeId").into(),
             thinking: text(&d.setup, "thinkingOptionId").into(),
@@ -506,7 +512,7 @@ impl Desktop {
             let mut agent = d.setup.clone();
             agent["id"] = json!(format!("preview-created-{}", d.id));
             agent["status"] = json!("idle");
-            agent["title"] = json!(d.prompt.chars().take(30).collect::<String>());
+            agent["title"] = json!(prompt.chars().take(30).collect::<String>());
             if d.new_workspace {
                 let wid = format!("preview-workspace-{}", d.id);
                 workspace["id"] = json!(wid);

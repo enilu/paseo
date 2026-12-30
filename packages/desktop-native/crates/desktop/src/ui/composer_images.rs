@@ -725,6 +725,7 @@ impl Desktop {
         if !self.composer.read(cx).value().trim().is_empty()
             || !self.current_images().is_empty()
             || !self.current_attachments().is_empty()
+            || !self.current_pasted_texts().is_empty()
         {
             self.local_error = "请先发送或清空当前输入，再编辑排队消息".into();
             cx.notify();
@@ -793,6 +794,7 @@ impl Desktop {
         if !self.composer.read(cx).value().trim().is_empty()
             || !self.current_images().is_empty()
             || !self.current_attachments().is_empty()
+            || !self.current_pasted_texts().is_empty()
         {
             self.local_error = "请先发送或清空当前输入，再立即发送排队消息".into();
             self.queued_messages

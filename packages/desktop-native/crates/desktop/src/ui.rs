@@ -1603,9 +1603,11 @@ impl Desktop {
             .cloned();
         if let Some(id) = submitted {
             if let Some(d) = self.fork_drafts.iter().find(|d| d.id == id) {
+                let key = draft_key(&self.settings.endpoint, &id);
                 let message = d.message_id.clone();
-                self.sent_images(&draft_key(&self.settings.endpoint, &id), &message);
-                self.sent_attachments(&draft_key(&self.settings.endpoint, &id), &message);
+                self.sent_images(&key, &message);
+                self.sent_attachments(&key, &message);
+                self.pasted_texts.remove(&key);
             }
             self.fork_drafts.retain(|d| d.id != id);
             if self.active_fork_draft.as_ref() == Some(&id) {

@@ -1109,15 +1109,15 @@ impl Desktop {
         let running = draft.is_none()
             && (matches!(text(&a, "status"), "running" | "initializing")
                 || !self.state.permissions.is_empty());
-        let show_stop = composer_action::show_stop(
-            running,
-            &self.composer.read(cx).value(),
-            !self.current_images().is_empty(),
-            self.images_busy(),
-        );
         let has_attachments =
             !self.current_attachments().is_empty() || self.attachments_uploading();
         let has_pasted = !self.current_pasted_texts().is_empty();
+        let show_stop = composer_action::show_stop(
+            running,
+            &self.composer.read(cx).value(),
+            !self.current_images().is_empty() || has_attachments || has_pasted,
+            self.images_busy(),
+        );
         let can_send = self.state.ready
             && !self.state.busy
             && active
