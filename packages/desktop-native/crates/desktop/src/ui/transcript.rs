@@ -101,6 +101,18 @@ fn format_time(ms: i64) -> String {
         .map(|d| d.with_timezone(&Local).format("%m-%d %H:%M").to_string())
         .unwrap_or_default()
 }
+pub(super) fn active_turn_elapsed_label(
+    entries: &[Arc<TimelineEntry>],
+    now_ms: i64,
+) -> Option<String> {
+    let start_ms = entries
+        .iter()
+        .rev()
+        .find(|entry| trigger(entry))
+        .and_then(|entry| timestamp(entry))
+        .or_else(|| entries.last().and_then(|entry| timestamp(entry)))?;
+    Some(format_duration((now_ms - start_ms).max(0)))
+}
 pub(super) fn is_final_turn_reply(
     entries: &[Arc<TimelineEntry>],
     index: usize,
@@ -345,5 +357,39 @@ mod tests {
         assert!(!super::is_final_turn_reply(&turn, 3, true));
         assert!(!super::is_final_turn_reply(&turn, 1, false));
         assert!(super::is_final_turn_reply(&turn, 3, false));
+    }
+
+    #[test]
+    fn active_turn_elapsed_label_uses_latest_trigger_timestamp() {
+        let entries = vec![
+            Arc::new(TimelineEntry {
+                item: json!({"type":"user_message","text":"old"}),
+                seq_start: 1,
+                seq_end: 1,
+                timestamp: "2026-12-30T10:00:00Z".into(),
+                turn_id: Some("t1".into()),
+            }),
+            Arc::new(TimelineEntry {
+                item: json!({"type":"user_message","text":"current"}),
+                seq_start: 2,
+                seq_end: 2,
+                timestamp: "2026-12-30T12:00:00Z".into(),
+                turn_id: Some("t2".into()),
+            }),
+            Arc::new(TimelineEntry {
+                item: json!({"type":"tool_call","name":"run_command"}),
+                seq_start: 3,
+                seq_end: 3,
+                timestamp: "2026-12-30T12:01:00Z".into(),
+                turn_id: Some("t2".into()),
+            }),
+        ];
+        let now_ms = chrono::DateTime::parse_from_rfc3339("2026-12-30T12:02:10Z")
+            .unwrap()
+            .timestamp_millis();
+        assert_eq!(
+            super::active_turn_elapsed_label(&entries, now_ms).as_deref(),
+            Some("2m 10s")
+        );
     }
 }

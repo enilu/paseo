@@ -898,6 +898,7 @@ impl Desktop {
         } // Offline UI benchmark, no daemon involved.
         this.notification_task = Some(cx.spawn_in(window, async move |this, cx| {
             let mut was_active = false;
+            let mut last_elapsed_tick = std::time::Instant::now();
             let mut last_heartbeat = std::time::Instant::now()
                 .checked_sub(std::time::Duration::from_secs(10))
                 .unwrap_or_else(std::time::Instant::now);
@@ -906,8 +907,13 @@ impl Desktop {
                     .timer(std::time::Duration::from_millis(250))
                     .await;
                 let activated = crate::notify::take_activated_agents();
-                let _ = this.update_in(cx, |this, window, _cx| {
-                    this.poll_fork_persistence(_cx);
+                let should_tick_elapsed =
+                    last_elapsed_tick.elapsed() >= std::time::Duration::from_secs(1);
+                if should_tick_elapsed {
+                    last_elapsed_tick = std::time::Instant::now();
+                }
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.poll_fork_persistence(cx);
                     let active = window.is_window_active();
                     if active
                         && !was_active
@@ -916,6 +922,12 @@ impl Desktop {
                         worker.ensure_connected();
                     }
                     was_active = active;
+                    if should_tick_elapsed
+                        && this.active_draft().is_none()
+                        && transcript::is_active(&this.state)
+                    {
+                        cx.notify();
+                    }
                 });
                 if !activated.is_empty() {
                     let _ = this.update_in(cx, |this, window, cx| {

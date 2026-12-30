@@ -1567,6 +1567,11 @@ impl Desktop {
             );
         }
         if self.active_draft().is_none() && transcript::is_active(&self.state) {
+            let elapsed = transcript::active_turn_elapsed_label(
+                &self.state.timeline.entries,
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .unwrap_or_else(|| "正在工作…".into());
             main = main.child(
                 div()
                     .px(self.chat_gutter())
@@ -1578,14 +1583,20 @@ impl Desktop {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .text_sm()
+                            .text_size(rems(12. / 14.))
                             .text_color(rgb(colors.muted))
                             .child(
                                 Icon::new(IconName::LoaderCircle)
                                     .size(px(14.))
                                     .text_color(rgb(colors.muted)),
                             )
-                            .child("正在工作…"),
+                            .child(self.fork_trigger(
+                                "running-fork".into(),
+                                self.state.active_agent.clone(),
+                                None,
+                                cx,
+                            ))
+                            .child(elapsed),
                     ),
             );
         }
