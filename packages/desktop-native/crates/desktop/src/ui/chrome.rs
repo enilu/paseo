@@ -1045,19 +1045,25 @@ impl Desktop {
         let total = items.len();
         let label = format!("{completed}/{total} 项任务");
         let open = self.todo_panel_open;
-        let mut container = self.content_column().mb_2().flex().flex_col().gap_2();
+        let mut container = self
+            .content_column()
+            .mb_2()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_2();
         if open {
             container = container.child(
                 div()
                     .id("composer-todo-panel")
-                    .w_full()
-                    .max_w(px(460.))
-                    .max_h(px(280.))
+                    .min_w(px(280.))
+                    .max_w(px(620.))
+                    .max_h(px(440.))
                     .overflow_y_scroll()
                     .rounded(px(12.))
                     .border_1()
                     .border_color(rgb(colors.border))
-                    .bg(self.surface(colors.surface, 0.98))
+                    .bg(self.surface(colors.surface, 0.94))
                     .shadow_md()
                     .p_3()
                     .text_sm()
