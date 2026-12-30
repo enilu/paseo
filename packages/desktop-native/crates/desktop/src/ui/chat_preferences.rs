@@ -327,13 +327,12 @@ pub(super) fn fold_turns(
                 .iter()
                 .filter(|&&i| text(&entries[i].item, "type") == "tool_call")
                 .count();
-            // Completed turns keep the existing whole-turn summary. For the
-            // active turn, fold a burst of shell/tool calls once it reaches
-            // four items, while leaving the latest call visible so progress
-            // remains apparent.
+            // Completed turns collapse all intermediate work before the final
+            // reply into a single overview summary. Active (in-progress) turns
+            // stay visible step-by-step, with consecutive tool calls grouped by
+            // `fold_consecutive_tool_runs`, matching the original client.
             let completed = end < entries.len() || !active;
-            let fold_active_tools = !completed && tools >= 4;
-            if !work.is_empty() && (reply.is_some() && completed || fold_active_tools) {
+            if !work.is_empty() && reply.is_some() && completed {
                 let key = entries[start].key();
                 let label = summarize_work_entries(work.iter().map(|&i| entries[i].as_ref()));
                 result.summaries.insert(
@@ -346,13 +345,7 @@ pub(super) fn fold_turns(
                     },
                 );
                 if !expanded.contains(&key) {
-                    if fold_active_tools {
-                        result
-                            .hidden
-                            .extend(work.iter().copied().take(work.len() - 1));
-                    } else {
-                        result.hidden.extend(work);
-                    }
+                    result.hidden.extend(work);
                 }
             }
         }
@@ -667,6 +660,8 @@ impl Desktop {
         let colors = *palette(cx);
         div()
             .mt_1()
+            .flex()
+            .items_center()
             .child(
                 Button::new(("turn-summary", index))
                     .ghost()
@@ -785,9 +780,12 @@ mod tests {
             ("tool_call", "shell-4"),
         ]);
         let folded = fold_turns(&entries, true, &HashSet::new());
-        assert_eq!(folded.hidden, HashSet::from([1, 2, 3]));
+        // Active turn keeps steps uncollapsed at turn level, while grouping
+        // consecutive tool calls into one overview summary at index 1.
+        assert_eq!(folded.hidden, HashSet::from([2, 3, 4]));
+        assert!(!folded.summaries.contains_key(&0));
         assert_eq!(
-            folded.summaries.get(&0).map(|summary| summary.tools),
+            folded.summaries.get(&1).map(|summary| summary.tools),
             Some(4)
         );
     }

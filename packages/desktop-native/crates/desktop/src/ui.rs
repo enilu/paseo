@@ -2465,9 +2465,17 @@ impl Desktop {
                 }));
         }
         let user_group = SharedString::from(format!("user-msg-{index}"));
+        let show_reply_footer = assistant
+            && transcript::is_final_turn_reply(
+                &self.state.timeline.entries,
+                index,
+                transcript::is_active(&self.state),
+            );
         let row_body: AnyElement = if assistant {
             content
-                .child(self.reply_footer(index, &entry, body, cx))
+                .when(show_reply_footer, |c| {
+                    c.child(self.reply_footer(index, &entry, body, cx))
+                })
                 .into_any_element()
         } else if user {
             div()

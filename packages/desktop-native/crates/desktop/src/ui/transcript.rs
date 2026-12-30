@@ -101,6 +101,30 @@ fn format_time(ms: i64) -> String {
         .map(|d| d.with_timezone(&Local).format("%m-%d %H:%M").to_string())
         .unwrap_or_default()
 }
+pub(super) fn is_final_turn_reply(
+    entries: &[Arc<TimelineEntry>],
+    index: usize,
+    active: bool,
+) -> bool {
+    let Some(entry) = entries.get(index) else {
+        return false;
+    };
+    if text(&entry.item, "type") != "assistant_message" {
+        return false;
+    }
+    let mut saw_boundary = false;
+    for next in &entries[index + 1..] {
+        let kind = text(&next.item, "type");
+        if kind == "provider_switch" || kind == "user_message" {
+            saw_boundary = true;
+            break;
+        }
+        if kind == "assistant_message" {
+            return false;
+        }
+    }
+    saw_boundary || !active
+}
 pub(super) fn valid_boundary(state: &Snapshot, agent: &str, boundary: &Cursor) -> bool {
     state.active_agent == agent
         && !boundary.epoch.is_empty()
@@ -283,5 +307,43 @@ mod tests {
                 seq: 3
             }
         ));
+    }
+
+    #[test]
+    fn only_final_reply_of_completed_turn_gets_footer() {
+        let turn = vec![
+            Arc::new(TimelineEntry {
+                item: json!({"type":"user_message","text":"start"}),
+                seq_start: 1,
+                seq_end: 1,
+                timestamp: String::new(),
+                turn_id: Some("t1".into()),
+            }),
+            Arc::new(TimelineEntry {
+                item: json!({"type":"assistant_message","text":"progress 1"}),
+                seq_start: 2,
+                seq_end: 2,
+                timestamp: String::new(),
+                turn_id: Some("t1".into()),
+            }),
+            Arc::new(TimelineEntry {
+                item: json!({"type":"tool_call","name":"run_command"}),
+                seq_start: 3,
+                seq_end: 3,
+                timestamp: String::new(),
+                turn_id: Some("t1".into()),
+            }),
+            Arc::new(TimelineEntry {
+                item: json!({"type":"assistant_message","text":"final answer"}),
+                seq_start: 4,
+                seq_end: 4,
+                timestamp: String::new(),
+                turn_id: Some("t1".into()),
+            }),
+        ];
+        assert!(!super::is_final_turn_reply(&turn, 1, true));
+        assert!(!super::is_final_turn_reply(&turn, 3, true));
+        assert!(!super::is_final_turn_reply(&turn, 1, false));
+        assert!(super::is_final_turn_reply(&turn, 3, false));
     }
 }

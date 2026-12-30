@@ -1578,17 +1578,13 @@ impl Desktop {
                             .flex()
                             .items_center()
                             .gap_2()
+                            .text_sm()
+                            .text_color(rgb(colors.muted))
                             .child(
                                 Icon::new(IconName::LoaderCircle)
                                     .size(px(14.))
                                     .text_color(rgb(colors.muted)),
                             )
-                            .child(self.fork_trigger(
-                                "running-fork".into(),
-                                self.state.active_agent.clone(),
-                                None,
-                                cx,
-                            ))
                             .child("正在工作…"),
                     ),
             );
