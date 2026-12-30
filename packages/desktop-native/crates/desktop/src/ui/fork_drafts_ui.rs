@@ -884,12 +884,19 @@ impl Desktop {
             let id = d.id.clone();
             let close = id.clone();
             let active = self.active_fork_draft.as_ref() == Some(&id);
+            let draft_group = SharedString::from(format!("draft-tab-group-{id}"));
             row = row.child(
                 div()
+                    .id(SharedString::from(format!("draft-tab-slot-{id}")))
+                    .group(draft_group.clone())
                     .flex()
                     .items_center()
                     .rounded_md()
-                    .when(active, |r| r.bg(rgb(colors.hover)))
+                    .when(active, |r| {
+                        r.bg(self.surface(colors.hover, 0.45))
+                            .border_1()
+                            .border_color(rgb(colors.border).alpha(0.4))
+                    })
                     .child(
                         Button::new(SharedString::from(format!("draft-tab-{id}")))
                             .icon(crate::assets::provider_icon(text(&d.setup, "provider")))
@@ -906,6 +913,8 @@ impl Desktop {
                             .icon(IconName::Close)
                             .ghost()
                             .small()
+                            .invisible()
+                            .group_hover(draft_group, |s| s.visible())
                             .accessibility_label(format!("关闭{}草稿", d.title()))
                             .tooltip("关闭草稿")
                             .disabled(self.draft_submitting.as_ref() == Some(&d.id))

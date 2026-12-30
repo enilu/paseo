@@ -80,9 +80,11 @@ impl Desktop {
             let menu_id = id.clone();
             let menu_view = view.clone();
             let menu_ids = visible_ids.clone();
+            let tab_group = SharedString::from(format!("tab-group-{id}"));
             tabs = tabs.child(
                 div()
                     .id(SharedString::from(format!("tab-slot-{id}")))
+                    .group(tab_group.clone())
                     .flex_none()
                     .flex()
                     .items_center()
@@ -187,6 +189,8 @@ impl Desktop {
                             .tooltip("关闭标签页，不停止任务 (Ctrl+W)")
                             .ghost()
                             .small()
+                            .invisible()
+                            .group_hover(tab_group, |s| s.visible())
                             .disabled(self.state.busy)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.close_tab(&close, cx);
