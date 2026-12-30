@@ -2347,7 +2347,9 @@ impl Desktop {
             } else {
                 format!("plain:{key}")
             };
-            let rendered_text = if user || assistant {
+            let rendered_text = if user {
+                preserve_user_line_breaks(&body)
+            } else if assistant {
                 body.clone()
             } else {
                 fence_plain_text(&body)
@@ -3288,4 +3290,63 @@ mod todo_tests {
             "- [x] 步骤一\n- [-] 步骤二\n- [ ] 步骤三"
         );
     }
+
+    #[test]
+    fn preserve_user_line_breaks_keeps_single_newlines_and_code_fences() {
+        assert_eq!(
+            super::preserve_user_line_breaks("第一行\n第二行\r\n第三行"),
+            "第一行  \n第二行  \n第三行"
+        );
+        assert_eq!(
+            super::preserve_user_line_breaks("第一段\n\n第二段\n续行"),
+            "第一段\n\n第二段  \n续行"
+        );
+        assert_eq!(
+            super::preserve_user_line_breaks("说明\n```rust\nlet a = 1;\nlet b = 2;\n```\n结尾"),
+            "说明  \n```rust\nlet a = 1;\nlet b = 2;\n```  \n结尾"
+        );
+    }
+}
+
+fn preserve_user_line_breaks(input: &str) -> String {
+    let normalized = input.replace("\r\n", "\n").replace('\r', "\n");
+    let lines: Vec<&str> = normalized.split('\n').collect();
+    let mut out = String::with_capacity(normalized.len() + lines.len() * 2);
+    let mut in_fence: Option<char> = None;
+    for (idx, line) in lines.iter().enumerate() {
+        let trimmed = line.trim_start();
+        let toggled_fence = if let Some(ch) = in_fence {
+            if trimmed.starts_with(if ch == '`' { "```" } else { "~~~" }) {
+                in_fence = None;
+                true
+            } else {
+                false
+            }
+        } else if trimmed.starts_with("```") {
+            in_fence = Some('`');
+            true
+        } else if trimmed.starts_with("~~~") {
+            in_fence = Some('~');
+            true
+        } else {
+            false
+        };
+        out.push_str(line);
+        if idx + 1 < lines.len() {
+            let next_non_empty = !lines[idx + 1].trim().is_empty();
+            let this_non_empty = !line.trim().is_empty();
+            if in_fence.is_none()
+                && !toggled_fence
+                && this_non_empty
+                && next_non_empty
+                && !line.ends_with("  ")
+            {
+                out.push_str("  ");
+            } else if toggled_fence && in_fence.is_none() && next_non_empty {
+                out.push_str("  ");
+            }
+            out.push('\n');
+        }
+    }
+    out
 }
