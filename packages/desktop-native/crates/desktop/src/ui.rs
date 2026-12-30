@@ -3100,12 +3100,21 @@ pub(super) struct TodoItem {
 pub(super) fn latest_todo_items(
     entries: &[Arc<paseo_native_protocol::TimelineEntry>],
 ) -> Vec<TodoItem> {
-    entries
-        .iter()
-        .rev()
-        .find(|entry| text(&entry.item, "type") == "todo")
-        .map(|entry| parse_todo_items(&entry.item))
-        .unwrap_or_default()
+    let mut seen_user_message = false;
+    for entry in entries.iter().rev() {
+        match text(&entry.item, "type") {
+            "user_message" => seen_user_message = true,
+            "todo" => {
+                let items = parse_todo_items(&entry.item);
+                if seen_user_message && items.iter().all(|item| item.completed) {
+                    return Vec::new();
+                }
+                return items;
+            }
+            _ => {}
+        }
+    }
+    Vec::new()
 }
 
 pub(super) fn parse_todo_items(item: &Value) -> Vec<TodoItem> {
@@ -3265,6 +3274,33 @@ mod todo_tests {
         assert!(latest[0].completed);
         assert_eq!(latest[1].text, "任务二");
         assert!(latest[1].in_progress);
+    }
+
+    #[test]
+    fn latest_todo_items_hides_completed_list_after_next_user_turn() {
+        let completed_todo = Arc::new(TimelineEntry {
+            item: json!({
+                "type": "todo",
+                "items": [
+                    { "text": "步骤一", "completed": true, "status": "completed" },
+                    { "text": "步骤二", "completed": true, "status": "completed" }
+                ]
+            }),
+            seq_start: 1,
+            seq_end: 1,
+            timestamp: String::new(),
+            turn_id: None,
+        });
+        assert_eq!(latest_todo_items(&[completed_todo.clone()]).len(), 2);
+
+        let next_user = Arc::new(TimelineEntry {
+            item: json!({ "type": "user_message", "text": "下一轮问题" }),
+            seq_start: 2,
+            seq_end: 2,
+            timestamp: String::new(),
+            turn_id: None,
+        });
+        assert!(latest_todo_items(&[completed_todo, next_user]).is_empty());
     }
 
     #[test]
